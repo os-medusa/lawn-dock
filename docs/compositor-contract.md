@@ -77,18 +77,42 @@ available separately. Production per-output lifecycle, adaptive extent,
 blur region and autohide remain pending. No GPUI patch is needed for the
 initial layer-surface.
 
-The current launcher discovery and raster lookup are deliberately disposable
-preview adapters, only until the shared private Toolkit can be linked.
-Use `ApplicationRegistry::create` / `instance`, `applications`,
-`installed_by_id`, `by_id`, `resolve_window` and its scan/change signals
-from [application_registry.rs](https://github.com/os-medusa/lawn-toolkit/blob/6e6d8d84eb244cd2f2b67abc627f556a378a10b1/src/base/application_registry.rs);
-this provides desktop/Bundle discovery, monitoring and window matching.
-Use the shared [DesktopEntry](https://github.com/os-medusa/lawn-toolkit/blob/6e6d8d84eb244cd2f2b67abc627f556a378a10b1/src/base/desktop_entry.rs)
-parser and [IconThemeLookup::resolve](https://github.com/os-medusa/lawn-toolkit/blob/6e6d8d84eb244cd2f2b67abc627f556a378a10b1/src/ui/icon_theme_lookup.rs)
-for cached, size/scale-aware icon resolution. Replace the current discovery
-adapter rather than maintain a second implementation. Integrate the shared
-event loop with GPUI without blocking either queue. No new Toolkit API is
-requested for these features; acquiring authenticated access to the pinned
-private dependency is the blocker in this cloud workspace.
 
-No modifications to Lawn Compositor or Toolkit were made by this project.
+## Stage 2 client implementation
+
+The handwritten desktop-entry scanner and manual raster directory lookup
+have been removed. The exact Toolkit revision
+[05facb2](https://github.com/os-medusa/lawn-toolkit/tree/05facb22b33c24c1bb4f5f166d25b420b448a989)
+owns registry, desktop entries, icon resolution and appearance; the exact
+Framework revision
+[65c0f0d](https://github.com/os-medusa/lawn-framework/tree/65c0f0d0b60c8a990d07ce1803e318060ead1ae1)
+owns trash monitoring and file operations. Their non-Send Toolkit event-loop
+state stays on one service thread; GPUI receives value snapshots via a wakeable
+channel, no recurring UI poll. Shared watchers may retry failed watch
+installation using their existing backoff.
+
+Existing external CLI IDs still use .desktop; Toolkit's registry IDs omit that
+suffix. Legacy .app bundle IDs are absolute paths and dispatch through the
+installed handler from the registry. Independent .bundle format discovery
+awaits a shared registry API. An explicit user-chosen regular .bundle file
+can be pinned and opened through the host's registered MIME association.
+No MIME aliases, package parser or direct payload execution were added.
+
+Right-click commands are an actual in-surface action strip; no imitation of
+xdg-popup or global coordinate control. Native extent remains fixed until
+restart (scrolling bounded content, primary display only). For live per-output
+dock windows, expose output geometry and layer configure events, allow
+reserved extent changes independent of the animated visible area, and handle
+output removal. No compositor patches in this repository.
+
+Remaining compositor-owned behaviour corresponds to upstream
+[DockWindow interaction](https://github.com/cutefishos/cutefish-compositor/blob/1140e1204f21f9ba75d1221a5c87db1da2d8cf66/src/shell/dock/dock_window_interaction.cpp),
+[DockModel](https://github.com/cutefishos/cutefish-compositor/blob/1140e1204f21f9ba75d1221a5c87db1da2d8cf66/src/shell/dock/dock_model.cpp),
+and [DockMagnifier](https://github.com/cutefishos/cutefish-compositor/blob/1140e1204f21f9ba75d1221a5c87db1da2d8cf66/src/shell/dock/dock_magnification.cpp):
+window activation/cycling, running and pinned grouping, app-owned dock menus,
+drag/minimize target rectangles, and magnification across neighbouring icons
+which must not cause work-area changes. The client must use the real privileged
+toplevel management extension, with lifecycle and action outcome events, to
+implement this; no fallback based on PIDs, titles or a process list.
+
+No modifications were made to the Compositor, Toolkit, or Framework repositories.

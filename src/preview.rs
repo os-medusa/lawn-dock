@@ -1,41 +1,67 @@
 // SPDX-License-Identifier: MIT
-//! GPUI layer-shell launcher, or explicit ordinary toplevel pin manager.
+//! Independent GPUI layer-shell launcher and ordinary pin-manager window.
+use crate::services::{Services, Update};
 use gpui::{
-    App, AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    App, AppContext, Bounds, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Render, StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBounds, WindowKind,
+    WindowOptions, div,
+    layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
     px, rgb, size,
 };
-use gpui::{
-    WindowKind,
-    layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
+use lawn_dock::{APP_ID, Catalog, Pins, launch};
+use lawn_toolkit::{
+    base::dbus::{Bus, Connection},
+    ui::{
+        appearance::AppearanceWatcher,
+        geometry::Color,
+        icon::{reload_theme_icons, theme_icon_resolution},
+        icon_loader,
+        theme::Theme,
+    },
 };
-use lawn_dock::{APP_ID, Application, Catalog, Pins, Tasks, dock_entries, launch};
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
+    process::{Child, Command},
+    time::Instant,
 };
 
-pub fn run(catalog: Catalog, pins: Pins, path: PathBuf, native: bool) {
-    let icons: BTreeMap<_, _> = catalog
-        .applications()
-        .filter_map(|app| icon_path(app).map(|path| (app.id.clone(), path)))
-        .collect();
+pub fn run(pins: Pins, path: PathBuf, native: bool) {
     gpui_platform::application().run(move |cx: &mut App| {
+        lawn_toolkit::ui::init(cx);
+        // Read-only subscription. On failure use Toolkit's default palette, not a fake service.
+        cx.spawn(async move |cx| {
+            let result = async {
+                let bus = Connection::open(Bus::Session).await?;
+                AppearanceWatcher::new(&bus).await
+            }
+            .await;
+            if let Ok(watcher) = result {
+                cx.update(|cx| watcher.follow(cx)).await;
+            }
+        })
+        .detach();
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
         })
         .detach();
+        let display = cx.primary_display();
+        let area_width = display
+            .as_ref()
+            .map_or(760., |d| f32::from(d.bounds().size.width));
         let width = if native {
-            (pins.ids().len() as f32 * 107. + 32.).clamp(260., 760.)
+            (pins.ids().len() as f32 * 62. + 152.)
+                .clamp(300., 760.)
+                .min((area_width - 16.).max(1.))
         } else {
             760.
         };
-        let height = if native { 142. } else { 480. };
+        let height = if native { 106. } else { 500. };
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
+                display.as_ref().map(|d| d.id()),
                 size(px(width), px(height)),
                 cx,
             ))),
@@ -51,6 +77,9 @@ pub fn run(catalog: Catalog, pins: Pins, path: PathBuf, native: bool) {
             } else {
                 WindowKind::Normal
             },
+            // Layer surface must not take focus; native keyboard interactivity is None.
+            focus: !native,
+            display_id: display.map(|d| d.id()),
             titlebar: if native {
                 None
             } else {
@@ -63,271 +92,602 @@ pub fn run(catalog: Catalog, pins: Pins, path: PathBuf, native: bool) {
             ..Default::default()
         };
         let task = cx.open_window(options, move |_, cx| {
-            cx.new(|_| Preview {
-                catalog,
-                pins,
-                path,
-                status: String::new(),
-                native,
-                icons,
+            cx.new(|cx| {
+                let services = Services::start(path.clone());
+                let updates = services.updates.clone();
+                cx.spawn(async move |entity, cx| {
+                    while let Ok(update) = updates.recv().await {
+                        if entity
+                            .update(cx, |s: &mut Preview, cx| {
+                                s.apply(update);
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                let theme = Theme::changed(cx, |cx| {
+                    reload_theme_icons();
+                    cx.refresh_windows();
+                });
+                Preview {
+                    catalog: Catalog::default(),
+                    pins,
+                    path,
+                    status: "Reading applications…".into(),
+                    native,
+                    selected: None,
+                    confirm_empty: false,
+                    trash_full: false,
+                    trash_busy: false,
+                    hover: BTreeMap::new(),
+                    _services: services,
+                    _theme: theme,
+                }
             })
         });
         cx.spawn(async move |cx: &mut gpui::AsyncApp| {
             if let Err(error) = task.await {
                 eprintln!("Cannot open dock window: {error}");
-                let _ = cx.update(|cx| cx.quit());
+                cx.update(|cx| cx.quit());
                 std::process::exit(1);
             }
         })
         .detach();
     });
 }
-
+#[derive(Clone)]
+enum Selection {
+    App(String),
+    Trash,
+}
+struct Motion {
+    from: f32,
+    to: f32,
+    start: Instant,
+}
+impl Motion {
+    fn value(&self, now: Instant) -> (f32, bool) {
+        let t = (now.saturating_duration_since(self.start).as_secs_f32() / 0.12).min(1.);
+        let easing = 1. - (1. - t).powi(3);
+        (self.from + (self.to - self.from) * easing, t < 1.)
+    }
+}
 struct Preview {
     catalog: Catalog,
     pins: Pins,
     path: PathBuf,
     status: String,
     native: bool,
-    icons: BTreeMap<String, PathBuf>,
+    selected: Option<Selection>,
+    confirm_empty: bool,
+    trash_full: bool,
+    trash_busy: bool,
+    hover: BTreeMap<String, Motion>,
+    _services: Services,
+    _theme: gpui::Subscription,
 }
 impl Preview {
-    fn toggle(&mut self, id: &str, cx: &mut Context<Self>) {
-        let mut updated = self.pins.clone();
-        if !updated.unpin(id) {
-            updated.pin(id);
+    fn apply(&mut self, update: Update) {
+        match update {
+            Update::Catalog(catalog) => {
+                self.catalog = catalog;
+                reload_theme_icons();
+                if self.status == "Reading applications…" {
+                    self.status.clear();
+                }
+            }
+            Update::Pins(pins) => {
+                self.pins = pins;
+                if let Some(Selection::App(id)) = &self.selected
+                    && !self.pins.ids().contains(id)
+                {
+                    self.selected = None;
+                }
+            }
+            Update::Trash(full) => self.trash_full = full,
+            Update::Error(err) => self.status = err,
         }
-        match updated.save(&self.path) {
-            Ok(()) => {
-                self.pins = updated;
+    }
+    fn pin(&mut self, id: &str, pin: bool, cx: &mut Context<Self>) {
+        if pin && self.catalog.get(id).is_none() {
+            self.status = "Application no longer installed".into();
+        } else {
+            match Pins::edit(&self.path, |pins| {
+                if pin {
+                    pins.pin(id);
+                } else {
+                    pins.unpin(id);
+                }
+            }) {
+                Ok(pins) => {
+                    self.pins = pins;
+                    if !pin {
+                        self.selected = None;
+                    }
+                    self.status.clear();
+                }
+                Err(err) => self.status = format!("Cannot save pins: {err}"),
+            }
+        }
+        cx.notify();
+    }
+    fn move_pin(&mut self, id: &str, delta: isize, cx: &mut Context<Self>) {
+        match Pins::edit(&self.path, |pins| {
+            pins.move_by(id, delta);
+        }) {
+            Ok(pins) => {
+                self.pins = pins;
                 self.status.clear();
             }
-            Err(error) => self.status = format!("Cannot save pins: {error}"),
+            Err(err) => self.status = format!("Cannot reorder pins: {err}"),
+        }
+        cx.notify();
+    }
+    fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        self.selected = Some(selection);
+        self.confirm_empty = false;
+        cx.notify();
+    }
+    fn launch_result(
+        &mut self,
+        result: std::io::Result<Child>,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = None;
+        self.confirm_empty = false;
+        match result {
+            Ok(mut child) => {
+                // Await only the child actually launched by this click. No inferred task state.
+                let (out, rx) = async_channel::bounded(1);
+                std::thread::spawn(move || {
+                    let _ = out.send_blocking(child.wait());
+                });
+                let request = format!("Launch requested: {name}");
+                self.status = request.clone();
+                cx.spawn(async move |entity, cx| {
+                    let Ok(status) = rx.recv().await else {
+                        return;
+                    };
+                    let _ = entity.update(cx, |s, cx| {
+                        if status.is_err() || status.as_ref().is_ok_and(|s| !s.success()) {
+                            s.status = format!("Launch failed: {name}");
+                        } else if s.status == request {
+                            s.status.clear();
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Err(err) => self.status = format!("Cannot request launch: {err}"),
         }
         cx.notify();
     }
     fn open(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.status = match self.catalog.get(id) {
-            Some(app) => match launch(app) {
-                Ok(mut child) => {
-                    // Reap only this short-lived GIO launcher, never poll applications.
-                    std::thread::spawn(move || match child.wait() {
-                        Ok(status) if status.success() => {}
-                        Ok(status) => eprintln!("GIO launch failed: {status}"),
-                        Err(error) => eprintln!("GIO launch failed: {error}"),
-                    });
-                    format!("Launch requested: {}", app.name)
+        if lawn_dock::is_package_pin(id) {
+            self.launch_result(lawn_dock::launch_package(id), package_name(id), cx);
+        } else if let Some(app) = self.catalog.get(id) {
+            let (result, name) = (launch(app), app.name.clone());
+            self.launch_result(result, name, cx);
+        } else {
+            self.status = format!("Not installed: {id}");
+            cx.notify();
+        }
+    }
+    fn manager(&mut self, cx: &mut Context<Self>) {
+        if !self.native {
+            self.status = "Select + Pin beside an application below".into();
+            self.selected = None;
+            cx.notify();
+            return;
+        }
+        let result = std::env::current_exe().and_then(|exe| {
+            Command::new(exe)
+                .arg("--preview")
+                .env_remove("WAYLAND_SOCKET")
+                .spawn()
+        });
+        self.launch_result(result, "Pin manager".into(), cx);
+    }
+    fn open_trash(&mut self, cx: &mut Context<Self>) {
+        self.selected = None;
+        self.status = "Opening Trash…".into();
+        cx.spawn(async move |entity, cx| {
+            // Cutefish's actual file-manager wire method. Fall back to GIO only
+            // when no matching service or method exists, never after a timeout.
+            let result = match Connection::open(Bus::Session).await {
+                Ok(bus) => {
+                    bus.proxy(
+                        "org.cutefish.FileManager",
+                        "/FileManager",
+                        "org.cutefish.FileManager",
+                    )
+                    .call::<_, ()>("openFiles", &(vec!["trash:///".to_owned()],))
+                    .await
                 }
-                Err(error) => format!("Cannot request launch: {error}"),
+                Err(err) => Err(err),
+            };
+            let fallback = result.as_ref().is_err_and(|err| {
+                matches!(
+                    err.name.as_str(),
+                    "org.freedesktop.DBus.Error.ServiceUnknown"
+                        | "org.freedesktop.DBus.Error.NameHasNoOwner"
+                        | "org.freedesktop.DBus.Error.UnknownMethod"
+                        | "org.freedesktop.DBus.Error.UnknownObject"
+                )
+            });
+            let _ = entity.update(cx, |s, cx| {
+                if fallback {
+                    let result = Command::new("gio")
+                        .args(["open", "trash:///"])
+                        .env_remove("WAYLAND_SOCKET")
+                        .spawn();
+                    s.launch_result(result, "Trash".into(), cx);
+                } else {
+                    s.status = match result {
+                        Ok(()) => String::new(),
+                        Err(err) => format!("Cannot open Trash: {err}"),
+                    };
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn empty_trash(&mut self, cx: &mut Context<Self>) {
+        // The first click only displays an explicit irreversible-action confirmation.
+        if !self.confirm_empty || self.trash_busy {
+            return;
+        }
+        self.confirm_empty = false;
+        self.trash_busy = true;
+        self.selected = None;
+        self.status = "Emptying Trash…".into();
+        let (out, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let result = lawn_files::trash::TrashStore::system()
+                .empty(&mut lawn_files::operations::OperationContext::default());
+            let _ = out.send_blocking(result);
+        });
+        cx.spawn(async move |entity, cx| {
+            if let Ok(result) = rx.recv().await {
+                let _ = entity.update(cx, |s, cx| {
+                    s.trash_busy = false;
+                    s.status = match result {
+                        Ok(()) => "Trash emptied".into(),
+                        Err(err) => format!("Cannot empty all Trash: {err}"),
+                    };
+                    // The shared TrashMonitor emits real filesystem changes independently.
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+    fn hover(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let from = self.hover.get(id).map_or(0., |motion| motion.value(now).0);
+        self.hover.insert(
+            id.into(),
+            Motion {
+                from,
+                to: if on { 1. } else { 0. },
+                start: now,
             },
-            None => format!("Not installed: {id}"),
-        };
+        );
         cx.notify();
     }
 }
-
-fn icon_path(app: &Application) -> Option<PathBuf> {
-    // Initial preview only: common raster theme locations, with text fallback.
-    let name = Path::new(&app.icon);
-    if name.is_absolute() && name.extension().is_some_and(|e| e == "png") && name.is_file() {
-        return Some(name.to_owned());
+fn package_name(id: &str) -> String {
+    std::path::Path::new(id)
+        .file_name()
+        .map_or(id.to_owned(), |name| name.to_string_lossy().into_owned())
+}
+fn color(c: Color) -> gpui::Rgba {
+    rgb(c.argb() & 0xffffff)
+}
+fn themed_icon(name: &str, fallback: &str, extent: f32, w: &Window, cx: &App) -> gpui::AnyElement {
+    // Fixed lookup/raster size, independent of hover scale; avoids rerasterizing every frame.
+    let theme = &Theme::current(cx).icon_theme;
+    let scale = f64::from(w.scale_factor());
+    let primary = theme_icon_resolution(theme, name, 48, scale);
+    let secondary = theme_icon_resolution(theme, fallback, 48, scale);
+    match icon_loader::provider_source(primary, secondary, (48. * scale).round().max(1.) as u32) {
+        Some(source) => gpui::img(source).size(px(extent)).into_any_element(),
+        None => div()
+            .size(px(extent))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child("◻")
+            .into_any_element(),
     }
-    if app.icon.is_empty() || name.components().count() != 1 || name.file_name().is_none() {
-        return None;
-    }
-    let name = if app.icon.ends_with(".png") {
-        app.icon.clone()
-    } else {
-        format!("{}.png", app.icon)
-    };
-    for root in lawn_dock::data_roots() {
-        for theme in ["hicolor", "Adwaita", "breeze"] {
-            for size in ["48x48", "64x64", "32x32", "128x128", "256x256"] {
-                let candidate = root
-                    .join("icons")
-                    .join(theme)
-                    .join(size)
-                    .join("apps")
-                    .join(&name);
-                if candidate.is_file() {
-                    return Some(candidate);
+}
+fn button(
+    id: &str,
+    label: impl Into<gpui::SharedString>,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let bg = color(theme.alternate_background);
+    div()
+        .id(id.to_owned())
+        .cursor_pointer()
+        .rounded(px(6.))
+        .px(px(7.))
+        .py(px(4.))
+        .text_size(px(12.))
+        .hover(move |s| s.bg(bg))
+        .child(label.into())
+}
+impl Render for Preview {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::current(cx).clone();
+        let now = Instant::now();
+        let reduce = cx.reduce_motion();
+        self.hover
+            .retain(|_, motion| motion.to != 0. || motion.value(now).1);
+        if !reduce && self.hover.values().any(|m| m.value(now).1) {
+            w.request_animation_frame();
+        }
+        let pinned = self
+            .pins
+            .ids()
+            .iter()
+            .map(|id| {
+                let app = self.catalog.get(id);
+                let label = app.map(|a| a.name.clone()).unwrap_or_else(|| {
+                    if lawn_dock::is_package_pin(id) {
+                        package_name(id)
+                    } else {
+                        id.clone()
+                    }
+                });
+                let icon =
+                    app.map(|a| a.icon.as_str())
+                        .unwrap_or(if lawn_dock::is_package_pin(id) {
+                            "application-vnd.bundle.package"
+                        } else {
+                            "application-x-executable"
+                        });
+                let amount = self
+                    .hover
+                    .get(id)
+                    .map_or(0., |m| if reduce { m.to } else { m.value(now).0 });
+                let (click, right, hover) = (id.clone(), id.clone(), id.clone());
+                let mut row = div()
+                    .id(format!("pin:{id}"))
+                    .cursor_pointer()
+                    .flex_shrink_0()
+                    .w(px(60.))
+                    .h(px(60.))
+                    .rounded(px(10.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|s| s.bg(color(theme.alternate_background)))
+                    .child(themed_icon(
+                        icon,
+                        "application-x-executable",
+                        42. + 8. * amount,
+                        w,
+                        cx,
+                    ))
+                    .tooltip({
+                        let label = label.clone();
+                        move |_, cx| cx.new(|_| Label(label.clone())).into()
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| s.open(&click, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |s, _, _, cx| s.select(Selection::App(right.clone()), cx)),
+                    )
+                    .on_hover(cx.listener(move |s, on: &bool, _, cx| s.hover(&hover, *on, cx)));
+                if matches!(&self.selected, Some(Selection::App(selected)) if selected == id) {
+                    row = row.bg(color(theme.alternate_background));
+                }
+                row
+            })
+            .collect::<Vec<_>>();
+        let trash_icon = if self.trash_full {
+            "user-trash-full"
+        } else {
+            "user-trash"
+        };
+        let mut strip = div()
+            .id("pin-strip")
+            .w_full()
+            .h(px(64.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .overflow_x_scroll()
+            .children(pinned);
+        strip = strip.child(
+            div()
+                .id("manage")
+                .flex_shrink_0()
+                .size(px(56.))
+                .rounded(px(10.))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|s| s.bg(color(theme.alternate_background)))
+                .child(themed_icon(
+                    "list-add",
+                    "application-x-executable",
+                    34.,
+                    w,
+                    cx,
+                ))
+                .on_click(cx.listener(|s, _, _, cx| s.manager(cx))),
+        );
+        strip = strip.child(
+            div()
+                .id("trash")
+                .flex_shrink_0()
+                .size(px(56.))
+                .rounded(px(10.))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|s| s.bg(color(theme.alternate_background)))
+                .child(themed_icon(trash_icon, "user-trash", 42., w, cx))
+                .on_click(cx.listener(|s, _, _, cx| s.open_trash(cx)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|s, _, _, cx| s.select(Selection::Trash, cx)),
+                ),
+        );
+        let mut actions = div()
+            .id("context-actions")
+            .w_full()
+            .h(px(30.))
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .overflow_x_scroll();
+        match self.selected.clone() {
+            Some(Selection::App(id)) => {
+                let open = id.clone();
+                let left = id.clone();
+                let right = id.clone();
+                let unpin = id.clone();
+                actions = actions
+                    .child(
+                        button("ctx-open", "Open", &theme)
+                            .on_click(cx.listener(move |s, _, _, cx| s.open(&open, cx))),
+                    )
+                    .child(
+                        button("ctx-left", "←", &theme)
+                            .on_click(cx.listener(move |s, _, _, cx| s.move_pin(&left, -1, cx))),
+                    )
+                    .child(
+                        button("ctx-right", "→", &theme)
+                            .on_click(cx.listener(move |s, _, _, cx| s.move_pin(&right, 1, cx))),
+                    )
+                    .child(
+                        button("ctx-unpin", "Unpin", &theme)
+                            .on_click(cx.listener(move |s, _, _, cx| s.pin(&unpin, false, cx))),
+                    );
+            }
+            Some(Selection::Trash) if self.confirm_empty => {
+                actions = actions.child(
+                    button("ctx-confirm", "Permanently empty Trash", &theme)
+                        .on_click(cx.listener(|s, _, _, cx| s.empty_trash(cx))),
+                );
+            }
+            Some(Selection::Trash) => {
+                actions = actions.child(
+                    button("ctx-trash-open", "Open Trash", &theme)
+                        .on_click(cx.listener(|s, _, _, cx| s.open_trash(cx))),
+                );
+                if self.trash_full && !self.trash_busy {
+                    actions = actions.child(button("ctx-empty", "Empty Trash…", &theme).on_click(
+                        cx.listener(|s, _, _, cx| {
+                            s.confirm_empty = true;
+                            cx.notify();
+                        }),
+                    ));
                 }
             }
-        }
-        let candidate = root.join("pixmaps").join(&name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-impl Render for Preview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dock = dock_entries(&self.pins, &Tasks::Unavailable);
-        let pinned = dock
-            .into_iter()
-            .map(|row| {
-                let app = self.catalog.get(&row.id);
-                let label = app
-                    .map(|a| a.name.clone())
-                    .unwrap_or_else(|| row.id.clone());
-                let open_id = row.id.clone();
-                let remove_id = row.id.clone();
-                let icon = self.icons.get(&row.id).cloned();
-                let initials = label
-                    .chars()
-                    .filter(|c| c.is_alphanumeric())
-                    .take(1)
-                    .collect::<String>();
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(6.))
-                    .w(px(100.))
-                    .child(
-                        div()
-                            .id(format!("open:{}", row.id))
-                            .cursor_pointer()
-                            .rounded(px(12.))
-                            .bg(rgb(0x354258))
-                            .size(px(52.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(if let Some(path) = icon {
-                                gpui::img(path).size(px(42.)).into_any_element()
-                            } else {
-                                div().text_size(px(24.)).child(initials).into_any_element()
-                            })
-                            .on_click(cx.listener(move |s, _, _, cx| s.open(&open_id, cx))),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .overflow_hidden()
-                            .text_size(px(12.))
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .id(format!("remove:{}", row.id))
-                            .cursor_pointer()
-                            .text_color(rgb(0xC5CBD7))
-                            .text_size(px(11.))
-                            .child("Unpin")
-                            .on_click(cx.listener(move |s, _, _, cx| s.toggle(&remove_id, cx))),
-                    )
-            })
-            .collect::<Vec<_>>();
-        if self.native {
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .p(px(8.))
-                .gap(px(4.))
-                .bg(rgb(0x242D3C))
-                .text_color(rgb(0xF3F6FD))
-                .child(
+            None => {
+                actions = actions.child(
                     div()
-                        .id("native-pins")
-                        .flex_1()
-                        .flex()
-                        .gap(px(7.))
-                        .overflow_x_scroll()
-                        .children(pinned),
-                )
-                .child(div().text_size(px(11.)).text_color(rgb(0xAFC1D8)).child(
-                    if self.pins.ids().is_empty() {
-                        "No pins. Run lawn-dock --preview to add apps, then restart dock."
-                            .to_owned()
-                    } else if self.status.is_empty() {
-                        "Launcher · task controls unavailable".to_owned()
-                    } else {
-                        self.status.clone()
-                    },
-                ))
-                .into_any_element();
+                        .text_size(px(12.))
+                        .text_color(color(theme.disabled_text))
+                        .child(if self.status.is_empty() {
+                            "Right-click for actions · + to add apps".into()
+                        } else {
+                            self.status.clone()
+                        }),
+                );
+            }
         }
-        let mut apps: Vec<_> = self.catalog.applications().collect();
-        apps.sort_by_key(|a| a.name.to_lowercase());
-        let available = apps
-            .into_iter()
-            .filter(|a| !self.pins.ids().contains(&a.id))
-            .map(|app| {
-                let open_id = app.id.clone();
-                let pin_id = app.id.clone();
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .px(px(8.))
-                    .py(px(5.))
-                    .child(
-                        div()
-                            .id(format!("launch:{}", app.id))
-                            .cursor_pointer()
-                            .flex_1()
-                            .overflow_hidden()
-                            .child(app.name.clone())
-                            .on_click(cx.listener(move |s, _, _, cx| s.open(&open_id, cx))),
-                    )
-                    .child(
-                        div()
-                            .id(format!("pin:{}", app.id))
-                            .cursor_pointer()
-                            .text_color(rgb(0x7DC9F1))
-                            .child("+ Pin")
-                            .on_click(cx.listener(move |s, _, _, cx| s.toggle(&pin_id, cx))),
-                    )
-            })
-            .collect::<Vec<_>>();
-        div()
+        if self.selected.is_some() {
+            actions = actions.child(button("ctx-close", "Cancel", &theme).on_click(cx.listener(
+                |s, _, _, cx| {
+                    s.selected = None;
+                    s.confirm_empty = false;
+                    cx.notify();
+                },
+            )));
+        }
+        let base = div()
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .p(px(16.))
-            .bg(rgb(0x161C26))
-            .text_color(rgb(0xF3F6FD))
-            .child(div().text_size(px(20.)).child("Lawn Dock"))
-            .child(
+            .p(px(6.))
+            .bg(color(theme.background))
+            .text_color(color(theme.text))
+            .child(actions)
+            .child(strip);
+        if self.native {
+            return base.into_any_element();
+        }
+        let mut apps: Vec<_> = self.catalog.applications().collect();
+        apps.sort_by_key(|(_, a)| a.name.to_lowercase());
+        let available = apps
+            .into_iter()
+            .filter(|(id, _)| !self.pins.ids().iter().any(|s| s == id))
+            .map(|(id, app)| {
+                let open = id.to_owned();
+                let pin = id.to_owned();
                 div()
-                    .text_size(px(12.))
-                    .text_color(rgb(0xAFC1D8))
-                    .child("Preview • task tracking unavailable • no compositor dock role"),
-            )
-            .child(
-                div()
-                    .id("pinned")
-                    .w_full()
                     .flex()
-                    .gap(px(7.))
-                    .p(px(12.))
-                    .rounded(px(18.))
-                    .bg(rgb(0x242D3C))
-                    .overflow_x_scroll()
-                    .children(pinned),
-            )
-            .child(div().child("Applications"))
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .py(px(4.))
+                    .child(themed_icon(
+                        &app.icon,
+                        "application-x-executable",
+                        28.,
+                        w,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .id(format!("open:{id}"))
+                            .flex_1()
+                            .cursor_pointer()
+                            .child(app.name.clone())
+                            .on_click(cx.listener(move |s, _, _, cx| s.open(&open, cx))),
+                    )
+                    .child(
+                        button(&format!("add:{id}"), "+ Pin", &theme)
+                            .on_click(cx.listener(move |s, _, _, cx| s.pin(&pin, true, cx))),
+                    )
+            })
+            .collect::<Vec<_>>();
+        base.child(div().text_size(px(18.)).p(px(6.)).child("Applications"))
             .child(
                 div()
-                    .id("apps")
+                    .id("applications")
                     .flex_1()
-                    .w_full()
                     .overflow_y_scroll()
                     .children(available),
             )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(0xAFC1D8))
-                    .child(self.status.clone()),
-            )
             .into_any_element()
+    }
+}
+struct Label(String);
+impl Render for Label {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::current(cx);
+        div()
+            .bg(color(theme.second_background))
+            .text_color(color(theme.text))
+            .rounded(px(6.))
+            .p(px(5.))
+            .child(self.0.clone())
     }
 }

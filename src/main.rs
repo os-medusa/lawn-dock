@@ -4,6 +4,8 @@ use std::{env, io};
 
 #[cfg(feature = "gui")]
 mod preview;
+#[cfg(feature = "gui")]
+mod services;
 
 fn main() {
     if let Err(error) = run() {
@@ -11,17 +13,16 @@ fn main() {
         std::process::exit(1);
     }
 }
-
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.as_slice() {
         [flag] if flag == "--version" => println!("{APP_ID} {}", env!("CARGO_PKG_VERSION")),
         [flag] if flag == "--help" => println!(
-            "Lawn Dock\n  --dock              open a native layer-shell launcher (default)\n  --preview           open an ordinary GPUI preview / pin manager\n  --list              list launchable desktop entries\n  --pins              list persistent pinned desktop IDs\n  --pin ID            pin a desktop ID\n  --unpin ID          unpin a desktop ID\n  --launch ID         launch via GIO\n  --version"
+            "Lawn Dock\n  --dock              open a native layer-shell launcher (default)\n  --preview           open an ordinary GPUI pin manager\n  --list              list launchable applications and Bundles\n  --pins              list persistent pins\n  --pin ID            pin an installed application\n  --pin-bundle PATH   pin an explicitly selected absolute .bundle file\n  --unpin ID          unpin an application\n  --move-left ID      move a pin left\n  --move-right ID     move a pin right\n  --launch ID         request application launch\n  --version"
         ),
         [flag] if flag == "--list" => {
-            for app in Catalog::discover().applications() {
-                println!("{}\t{}", app.id, app.name.replace(['\r', '\n', '\t'], " "));
+            for (id, app) in Catalog::discover()?.applications() {
+                println!("{}\t{}", id, app.name.replace(['\r', '\n', '\t'], " "));
             }
         }
         [flag] if flag == "--pins" => {
@@ -29,39 +30,60 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{id}");
             }
         }
-        [flag, id] if flag == "--pin" || flag == "--unpin" => {
-            let path = config_path()?;
-            let mut pins = Pins::load(&path)?;
-            if flag == "--pin" {
-                if Catalog::discover().get(id).is_none() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::NotFound,
-                        format!("Desktop entry not found: {id}"),
-                    )
-                    .into());
-                }
-                pins.pin(id);
-            } else {
-                pins.unpin(id);
+        [flag, id]
+            if flag == "--pin"
+                || flag == "--unpin"
+                || flag == "--move-left"
+                || flag == "--move-right" =>
+        {
+            if flag == "--pin" && Catalog::discover()?.get(id).is_none() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("Application not found: {id}"),
+                )
+                .into());
             }
-            pins.save(&path)?;
+            Pins::edit(&config_path()?, |pins| match flag.as_str() {
+                "--pin" => {
+                    pins.pin(id);
+                }
+                "--unpin" => {
+                    pins.unpin(id);
+                }
+                "--move-left" => {
+                    pins.move_by(id, -1);
+                }
+                _ => {
+                    pins.move_by(id, 1);
+                }
+            })?;
+        }
+        [flag, path] if flag == "--pin-bundle" => {
+            let id = lawn_dock::package_pin(path)?;
+            Pins::edit(&config_path()?, |pins| {
+                pins.pin(&id);
+            })?;
+        }
+        [flag, id] if flag == "--launch" && lawn_dock::is_package_pin(id) => {
+            if !lawn_dock::launch_package(id)?.wait()?.success() {
+                return Err(io::Error::other("Bundle MIME handler request failed").into());
+            }
         }
         [flag, id] if flag == "--launch" => {
-            let catalog = Catalog::discover();
+            let catalog = Catalog::discover()?;
             let app = catalog.get(id).ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
-                    format!("Desktop entry not found: {id}"),
+                    format!("Application not found: {id}"),
                 )
             })?;
             if !launch(app)?.wait()?.success() {
-                return Err(io::Error::other("GIO launch request failed").into());
+                return Err(io::Error::other("Application launch request failed").into());
             }
         }
         [] | [_] if args.is_empty() || args == ["--dock"] || args == ["--preview"] => {
             #[cfg(feature = "gui")]
             preview::run(
-                Catalog::discover(),
                 Pins::load(&config_path()?)?,
                 config_path()?,
                 args != ["--preview"],

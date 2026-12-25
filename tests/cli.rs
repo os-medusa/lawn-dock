@@ -47,7 +47,24 @@ fn desktop_launch_and_pins_via_cli() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(marker.is_file(), "GIO did not launch the synthetic fixture");
+    fs::write(
+        data.join("applications/second.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Second\nExec=/usr/bin/true\n",
+    )
+    .unwrap();
+    cli(&["--pin", "second.desktop"]);
+    cli(&["--move-left", "second.desktop"]);
+    assert_eq!(cli(&["--pins"]), "second.desktop\ntest.desktop\n");
+    cli(&["--move-right", "second.desktop"]);
+    assert_eq!(cli(&["--pins"]), "test.desktop\nsecond.desktop\n");
+    cli(&["--unpin", "second.desktop"]);
     cli(&["--unpin", "test.desktop"]);
     assert!(cli(&["--pins"]).is_empty());
+    let package = base.join("Package Name.bundle");
+    fs::write(&package, b"not an actual package: test pinning only").unwrap();
+    cli(&["--pin-bundle", package.to_str().unwrap()]);
+    assert_eq!(cli(&["--pins"]), format!("{}\n", package.display()));
+    cli(&["--unpin", package.to_str().unwrap()]);
+    // Never ask a live MIME handler to execute or open the fixture.
     fs::remove_dir_all(base).unwrap();
 }

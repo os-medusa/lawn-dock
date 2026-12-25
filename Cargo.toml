@@ -8,8 +8,13 @@ description = "Standalone application dock for Lawn"
 
 [features]
 default = ["gui"]
-gui = ["dep:gpui", "dep:gpui_platform"]
+gui = ["dep:gpui", "dep:gpui_platform", "files", "lawn-toolkit/gpui-fast"]
+files = ["dep:lawn-files"]
 
 [dependencies]
 gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false, optional = true }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.24", default-features = false, features = ["wayland"], optional = true }
+
+lawn-toolkit = { path = "deps/lawn-toolkit", default-features = false, features = ["dbus"] }
+lawn-files = { path = "deps/lawn-framework/files", optional = true }
+async-channel = "=2.5.0"
