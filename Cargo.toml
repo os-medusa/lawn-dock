@@ -1,0 +1,15 @@
+[package]
+name = "lawn-dock"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Standalone application dock for Lawn"
+
+[features]
+default = ["gui"]
+gui = ["dep:gpui", "dep:gpui_platform"]
+
+[dependencies]
+gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false, optional = true }
+gpui_platform = { package = "gpui-fast-platform", version = "=0.1.24", default-features = false, features = ["wayland"], optional = true }
