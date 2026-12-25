@@ -1,0 +1,218 @@
+diff --git a/tests/shell/shell_components_test.cpp b/tests/shell/shell_components_test.cpp
+index 77d60b6..03ccab5 100644
+--- a/tests/shell/shell_components_test.cpp
++++ b/tests/shell/shell_components_test.cpp
+@@ -4,6 +4,10 @@
+ 
+ #include <chrono>
+ #include <cmath>
++#include <cstdlib>
++#include <fstream>
++#include <filesystem>
++#include <iomanip>
+ 
+ #include <linux/input-event-codes.h>
+ 
+@@ -520,6 +524,202 @@ TEST_F(ShellComponentsTest, TheDockSitsAlongTheBottomOnItsGlassAndReservesItsStr
+     EXPECT_EQ(48, dock->divider().height());
+ }
+ 
++// Disposable, actual source DockWindow raster and geometry export. This
++// deliberately does not paint compositor-owned glass into the client PNG.
++TEST_F(ShellComponentsTest, LawnDockReferenceExport)
++{
++    const char *outputDirectory = std::getenv("LAWN_DOCK_REFERENCE_DIR");
++    if (!outputDirectory)
++        GTEST_SKIP() << "Set an explicit disposable output directory";
++    struct RestoreAppearance {
++        ui::Theme theme = ui::Theme::current();
++        std::optional<render::Color> opaque = render::opaqueBackdrop();
++        ~RestoreAppearance()
++        {
++            ui::Theme::setCurrent(theme);
++            render::setOpaqueBackdrop(opaque);
++        }
++    } restore;
++
++    auto *dock = openDock("[Dock]\nPinned=files, terminal\n");
++    shell::TaskWindow terminal;
++    terminal.appId = "terminal";
++    terminal.title = "Fixture Terminal";
++    terminal.pid = 4242;
++    const auto terminalId = windows->add(terminal);
++    ASSERT_NE(0u, terminalId);
++    ASSERT_TRUE(test::runUntil([&] {
++        frame();
++        return dock->applicationIcon("terminal") && dock->applicationIcon("terminal")->isRunning()
++                && !dock->applicationPresentation()->isRunning();
++    }));
++    auto &settings = dock->dock().settings();
++    using Settings = shell::DockSettings;
++    struct Fixture {
++        const char *name;
++        Settings::Direction direction;
++        Settings::Style style;
++        bool dark;
++        int iconSize;
++        int magnification;
++        bool opaqueBackdrop;
++    };
++    const Fixture fixtures[] = {
++        {"floating-bottom-light", Settings::Bottom, Settings::Floating, false, 54, 0, false},
++        {"floating-bottom-dark", Settings::Bottom, Settings::Floating, true, 54, 0, false},
++        {"docked-bottom-light", Settings::Bottom, Settings::Docked, false, 54, 0, false},
++        {"docked-bottom-dark", Settings::Bottom, Settings::Docked, true, 54, 0, false},
++        {"floating-left-light", Settings::Left, Settings::Floating, false, 54, 0, false},
++        {"floating-right-dark", Settings::Right, Settings::Floating, true, 54, 0, false},
++        {"docked-left-light", Settings::Left, Settings::Docked, false, 54, 0, false},
++        {"docked-right-dark", Settings::Right, Settings::Docked, true, 54, 0, false},
++        {"floating-bottom-opaque-light", Settings::Bottom, Settings::Floating, false, 54, 0, true},
++        {"floating-bottom-opaque-dark", Settings::Bottom, Settings::Floating, true, 54, 0, true},
++        {"floating-bottom-large", Settings::Bottom, Settings::Floating, false, 72, 0, false},
++        {"floating-bottom-magnified", Settings::Bottom, Settings::Floating, false, 54, 96, false},
++    };
++    const std::pair<double, const char *> scales[] = {{1, "1"}, {1.5, "1.5"}, {2, "2"}};
++    auto *window = dock->window()->window();
++    std::ofstream index(std::string(outputDirectory) + "/cases.tsv");
++    ASSERT_TRUE(index);
++    index << "case\tscale\tdirection\tstyle\tdark\ticon_size\tmagnification_size\topaque_backdrop\tpixel_width\tpixel_height\n";
++    int eventMs = 100;
++    for (const auto &fixture : fixtures) {
++        SCOPED_TRACE(fixture.name);
++        move(eventMs++, 720, 450);
++        settings.setMagnifiedIconSize(0);
++        settings.setIconSize(fixture.iconSize);
++        settings.setDirection(fixture.direction);
++        settings.setStyle(fixture.style);
++        auto theme = fixture.dark ? ui::Theme::dark() : ui::Theme::light();
++        theme.fontFamily = "Noto Sans";
++        theme.iconTheme = "Cutefish";
++        render::setOpaqueBackdrop(fixture.opaqueBackdrop
++                ? std::optional<render::Color>(render::Color {0.9f, 0.9f, 0.9f, 1})
++                : std::nullopt);
++        ui::Theme::setCurrent(theme);
++        ASSERT_TRUE(test::runUntil([&] {
++            frame();
++            const auto *icon = dock->applicationIcon("files");
++            return icon && std::abs(icon->iconRect().width - fixture.iconSize) < 0.01
++                    && !dock->applicationPresentation()->isRunning()
++                    && !dock->magnifier().isMoving()
++                    && dock->panelRect() == dock->drawnPanelRect()
++                    && dock->glass().ignoresOpaqueBackdrop == fixture.opaqueBackdrop;
++        }));
++        if (fixture.magnification) {
++            settings.setMagnifiedIconSize(fixture.magnification);
++            frame();
++            const auto centre = centreOf(dock, dock->applicationIcon("files"));
++            move(eventMs++, centre.x(), centre.y());
++            settleMagnification(dock);
++            ASSERT_TRUE(dock->magnifier().isTracking());
++            ASSERT_EQ(1, dock->magnifier().amount());
++            ASSERT_NEAR(fixture.magnification, dock->applicationIcon("files")->magnifiedIconRect().width, 1e-6);
++        }
++        ASSERT_EQ(4u, dock->icons().size());
++        ASSERT_TRUE(dock->applicationIcon("terminal")->isDotShown());
++        ASSERT_FALSE(dock->applicationIcon("files")->isDotShown());
++        ASSERT_EQ(fixture.dark, ui::Theme::current().darkMode);
++        ASSERT_EQ(fixture.style, settings.style());
++        ASSERT_EQ(fixture.direction, settings.direction());
++
++        for (const auto &[scale, suffix] : scales) {
++            window->setScale(scale);
++            frame();
++            window->setScale(scale);
++            const std::string prefix = std::string(outputDirectory) + "/" + fixture.name + "@" + suffix + "x";
++            const ui::Image full = window->grab();
++            const ui::Bitmap content = window->contentView()->grab(scale);
++            const auto bounds = dock->window()->geometry();
++            ASSERT_NEAR(bounds.width() * scale, full.width(), 1);
++            ASSERT_NEAR(bounds.height() * scale, full.height(), 1);
++            ASSERT_EQ(full.width(), content.width());
++            ASSERT_EQ(full.height(), content.height());
++            ASSERT_TRUE(full.savePng(prefix + ".png"));
++            ASSERT_TRUE(content.savePng(prefix + "-content.png"));
++            index << fixture.name << '\t' << scale << '\t' << fixture.direction << '\t'
++                  << fixture.style << '\t' << fixture.dark << '\t' << fixture.iconSize << '\t'
++                  << fixture.magnification << '\t' << fixture.opaqueBackdrop << '\t'
++                  << full.width() << '\t' << full.height() << '\n';
++
++            // All ordinary rows are in window coordinates. The window
++            // origin is explicitly screen-relative; blur can extend beyond
++            // the surface on the flush edge. No derived fake glass pixels.
++            std::ofstream regions(prefix + ".regions.tsv");
++            ASSERT_TRUE(regions);
++            regions << std::setprecision(17);
++            regions << "component\tx\ty\twidth\theight\tpixel_x\tpixel_y\tpixel_width\tpixel_height\trunning\tmagnification\ticon\n";
++            const auto record = [&](const std::string &name, double x, double y, double w, double h,
++                                    bool running = false, double factor = 1, const std::string &icon = "") {
++                const int left = int(std::floor(x * scale)), top = int(std::floor(y * scale));
++                const int right = int(std::ceil((x + w) * scale)), bottom = int(std::ceil((y + h) * scale));
++                regions << name << '\t' << x << '\t' << y << '\t' << w << '\t' << h << '\t'
++                        << left << '\t' << top << '\t' << right - left << '\t' << bottom - top << '\t'
++                        << running << '\t' << factor << '\t' << icon << '\n';
++            };
++            const auto baseRect = [&](const char *name, const base::Rect &r) {
++                record(name, r.x(), r.y(), r.width(), r.height());
++            };
++            baseRect("window_screen", bounds);
++            baseRect("panel_rest", dock->panelRect());
++            baseRect("panel_drawn", dock->drawnPanelRect());
++            baseRect("primary_screen", dock->primaryGeometry());
++            baseRect("blur", dock->window()->surface()->backgroundBlurRect());
++            const auto panel = dock->panelRect();
++            const auto divider = dock->divider();
++            record("divider", panel.x() + divider.x(), panel.y() + divider.y(), divider.width(), divider.height());
++            const auto trailing = dock->trailingDivider();
++            if (!trailing.isEmpty())
++                record("trailing_divider", panel.x() + trailing.x(), panel.y() + trailing.y(), trailing.width(), trailing.height());
++            const std::pair<const char *, const shell::DockIcon *> icons[] = {
++                {"launchpad", dock->applicationIcon(shell::DockModel::kLaunchpadId)},
++                {"files", dock->applicationIcon("files")},
++                {"terminal", dock->applicationIcon("terminal")},
++                {"trash", dock->trashIcon()},
++            };
++            for (const auto &[name, icon] : icons) {
++                ASSERT_NE(nullptr, icon);
++                const auto slot = icon->geometry();
++                const auto artwork = icon->magnifiedIconRect();
++                const auto base = icon->iconRect();
++                const std::string asset = std::filesystem::path(icon->iconName()).filename().string();
++                record(std::string("slot_") + name, slot.x, slot.y, slot.width, slot.height);
++                record(std::string("base_") + name, slot.x + base.x, slot.y + base.y, base.width, base.height);
++                record(std::string("icon_") + name, slot.x + artwork.x, slot.y + artwork.y,
++                       artwork.width, artwork.height, icon->isDotShown(), icon->magnification(), asset);
++            }
++            ASSERT_TRUE(regions.good());
++
++            std::ofstream material(prefix + ".material.tsv");
++            ASSERT_TRUE(material);
++            material << std::setprecision(17) << "property\tvalue\n";
++            const auto glass = dock->glass();
++            const auto metric = [&](const char *key, auto value) { material << key << '\t' << value << '\n'; };
++            metric("corner_radius", dock->cornerRadius());
++            metric("background_blur_radius", dock->window()->surface()->backgroundBlurRadius());
++            metric("edge_gap", dock->edgeGap());
++            metric("glass_enabled", glass.enabled);
++            metric("blur_sigma", glass.blurSigma);
++            metric("bevel", glass.bevel);
++            metric("depth", glass.depth);
++            metric("ior", glass.ior);
++            metric("profile", glass.profile);
++            metric("displacement", glass.displacement);
++            metric("chroma", glass.chroma);
++            metric("rim", glass.rim);
++            metric("saturation", glass.saturation);
++            metric("tint_red", glass.tintRed);
++            metric("tint_green", glass.tintGreen);
++            metric("tint_blue", glass.tintBlue);
++            metric("tint_alpha", glass.tintAlpha);
++            metric("ignores_opaque_backdrop", glass.ignoresOpaqueBackdrop);
++            ASSERT_TRUE(material.good());
++        }
++    }
++    ASSERT_TRUE(index.good());
++}
++
+ TEST_F(ShellComponentsTest, TheDockedStyleSitsFlushOnEachEdgeWithInnerCornersOnly)
+ {
+     auto *dock = openDock("[Dock]\nPinned=files, terminal\nStyle=1\n");
