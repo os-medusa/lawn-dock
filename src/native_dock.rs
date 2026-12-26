@@ -226,22 +226,23 @@ impl NativeDock {
                 }
             }
         });
-        let (session, wire_task) = if let Some((session, wake)) = DockSession::attach(window) {
-            let task = cx.spawn_in(window, async move |weak, cx| {
-                while wake.recv().await.is_ok() {
-                    if weak
-                        .update_in(cx, |s: &mut Self, w, cx| s.refresh_tasks(w, cx))
-                        .is_err()
-                    {
-                        break;
+        let (session, wire_task) =
+            if let Some((session, wake)) = DockSession::attach(window, prefs.overview) {
+                let task = cx.spawn_in(window, async move |weak, cx| {
+                    while wake.recv().await.is_ok() {
+                        if weak
+                            .update_in(cx, |s: &mut Self, w, cx| s.refresh_tasks(w, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
                     }
-                }
-                let _ = weak.update_in(cx, |s: &mut Self, w, cx| s.refresh_tasks(w, cx));
-            });
-            (Some(Rc::new(session)), Some(task))
-        } else {
-            (None, None)
-        };
+                    let _ = weak.update_in(cx, |s: &mut Self, w, cx| s.refresh_tasks(w, cx));
+                });
+                (Some(Rc::new(session)), Some(task))
+            } else {
+                (None, None)
+            };
         let (gate, gate_wake) = if let Some((gate, wake)) = PresentationGate::attach(window) {
             let task = cx.spawn_in(window, async move |weak, cx| {
                 while wake.recv().await.is_ok() {
@@ -428,6 +429,11 @@ impl NativeDock {
                     return;
                 }
                 if prefs != self.prefs {
+                    if prefs.overview != self.prefs.overview
+                        && let Some(session) = &self.session
+                    {
+                        session.set_overview_behavior(prefs.overview);
+                    }
                     self.prefs = prefs;
                     self.menu = None;
                     self.strip.reset_interaction_motion();

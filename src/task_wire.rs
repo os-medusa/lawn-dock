@@ -78,6 +78,8 @@ use backdrop_wire::{BackdropEdge, GlassEffects};
 
 #[path = "dock_preview_wire.rs"]
 mod dock_preview_wire;
+#[path = "overview_wire.rs"]
+mod overview_wire;
 
 const MAX_WINDOWS: usize = 2048;
 const MAX_TEXT: usize = 4096;
@@ -172,6 +174,7 @@ enum SyncKind {
 }
 struct WireState {
     previews: dock_preview_wire::PreviewState,
+    overview: overview_wire::OverviewState,
     session: u64,
     epoch: u64,
     epoch_started: Instant,
@@ -203,6 +206,7 @@ impl WireState {
     fn new(session: u64) -> Self {
         Self {
             previews: Default::default(),
+            overview: Default::default(),
             session,
             epoch: 1,
             epoch_started: Instant::now(),
@@ -348,6 +352,7 @@ impl WireState {
         qh: &QueueHandle<Self>,
     ) {
         self.previews.reconcile(registry, qh);
+        self.overview.reconcile(registry, qh);
         let unique =
             |names: &BTreeSet<u32>| (names.len() == 1).then(|| *names.first().expect("one global"));
         let name = unique(&self.manager_names);
@@ -409,6 +414,7 @@ impl WireState {
             return;
         }
         self.disconnected = true;
+        self.overview.retire();
         self.glass.retire();
         self.stop_list();
         if let Some(list) = self.list.take() {
@@ -446,12 +452,20 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WireState {
                     s.list_names.insert(name);
                 } else if interface == dock_preview_wire::PreviewManager::interface().name {
                     s.previews.names.insert(name);
+                } else if interface == overview_wire::OverviewManager::interface().name {
+                    // Overview changes only compositor presentation. No client
+                    // notification or redraw is necessary when the global binds.
+                    s.overview.names.insert(name);
+                    return;
                 } else if interface == Blur::interface().name {
                     s.blur_names.insert(name);
                 }
                 s.dirty = true;
             }
             wl_registry::Event::GlobalRemove { name } => {
+                if s.overview.names.remove(&name) {
+                    return;
+                }
                 s.manager_names.remove(&name);
                 s.edge_capable_names.remove(&name);
                 s.list_names.remove(&name);
@@ -958,6 +972,7 @@ mod native {
     impl DockSession {
         pub fn attach(
             window: &(impl HasWindowHandle + HasDisplayHandle + ?Sized),
+            overview: crate::preferences::OverviewBehavior,
         ) -> Option<(Self, async_channel::Receiver<()>)> {
             let native = Rc::new(native_wayland_window(window)?);
             if !native.is_layer() || !native.is_alive() {
@@ -981,7 +996,9 @@ mod native {
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                 .ok()?
                 .checked_add(1)?;
-            let wire = Rc::new(RefCell::new(Some(DockWire::new(connection, session))));
+            let mut initial_wire = DockWire::new(connection, session);
+            initial_wire.state.overview.desired = overview;
+            let wire = Rc::new(RefCell::new(Some(initial_wire)));
             let (wake, receiver) = async_channel::bounded(1);
             let dispatch = {
                 let weak_native = Rc::downgrade(&native);
@@ -1006,7 +1023,10 @@ mod native {
                             return false;
                         }
                         let output = native.presented_layer().and_then(|l| l.output_name);
-                        let alive = wire.dispatch(output);
+                        let mut alive = wire.dispatch(output);
+                        if alive && wire.state.overview.apply(native.configured_layer_surface()) {
+                            alive = wire.flush();
+                        }
                         if std::mem::take(&mut wire.state.dirty) {
                             let _ = dispatch_wake.try_send(());
                         }
@@ -1040,6 +1060,29 @@ mod native {
                     .ok()
                     .is_some_and(|w| w.as_ref().is_some_and(DockWire::is_alive))
         }
+        /// Update the declarative preference through the same actual,
+        /// configured native layer. Registry/configure events retry only
+        /// if the manager or role was not yet available.
+        pub fn set_overview_behavior(&self, behavior: crate::preferences::OverviewBehavior) {
+            if !self.is_alive() {
+                return;
+            }
+            let Ok(mut slot) = self.wire.try_borrow_mut() else {
+                return;
+            };
+            let Some(wire) = slot.as_mut() else {
+                return;
+            };
+            wire.state.overview.desired = behavior;
+            if wire
+                .state
+                .overview
+                .apply(self.native.configured_layer_surface())
+            {
+                wire.flush();
+            }
+        }
+
         pub fn snapshot(&self) -> TaskSnapshot {
             if !self.is_alive() {
                 return TaskSnapshot::disconnected();

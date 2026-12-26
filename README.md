@@ -111,6 +111,7 @@ pinned = ["org.gnome.Nautilus.desktop", "org.mozilla.firefox.desktop"]
 direction = "bottom"       # bottom, left, right
 style = "floating"         # floating, docked
 visibility = "always-show" # always-show, always-hide, intellihide
+overview = "keep-visible"  # keep-visible, hide; independent of visibility
 icon_size = 54
 magnified_icon_size = 0
 edge_margins = 10

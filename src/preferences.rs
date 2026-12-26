@@ -19,12 +19,21 @@ pub enum Visibility {
     AlwaysHide,
     IntellHide,
 }
+/// Requested presentation during the compositor's Overview. Independent of
+/// the Dock's own always-show/autohide policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverviewBehavior {
+    #[default]
+    KeepVisible,
+    Hide,
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DockPrefs {
     pub icon_size: i32,
     pub direction: Direction,
     pub style: Style,
     pub visibility: Visibility,
+    pub overview: OverviewBehavior,
     pub edge_margins: i32,
     pub glass_tint: f64,
     pub minimized_area: bool,
@@ -37,6 +46,7 @@ impl Default for DockPrefs {
             direction: Direction::Bottom,
             style: Style::Floating,
             visibility: Visibility::AlwaysShow,
+            overview: OverviewBehavior::KeepVisible,
             edge_margins: 10,
             glass_tint: 0.5,
             minimized_area: true,
@@ -97,6 +107,13 @@ impl DockPrefs {
                 Some("always-hide") => Visibility::AlwaysHide,
                 Some("intellihide") => Visibility::IntellHide,
                 _ => return Err(invalid("visibility")),
+            };
+        }
+        if let Some(v) = settings.get("overview") {
+            p.overview = match v.as_str() {
+                Some("keep-visible") => OverviewBehavior::KeepVisible,
+                Some("hide") => OverviewBehavior::Hide,
+                _ => return Err(invalid("overview")),
             };
         }
         if let Some(v) = settings.get("glass_tint") {
