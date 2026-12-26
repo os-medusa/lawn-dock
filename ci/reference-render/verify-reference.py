@@ -77,7 +77,7 @@ for row in case_rows:
     assert material["glass_enabled"] == 1
     assert material["ignores_opaque_backdrop"] == int(row["opaque_backdrop"])
     assert abs(material["blur_sigma"] - (30 if row["opaque_backdrop"] == "1" else 1)) <= 0.01, (name, material)
-    assert abs(material["tint_alpha"] - (0.7 if row["opaque_backdrop"] == "1" else 0.25)) <= 1 / 256 + 0.001
+    assert abs(material["tint_alpha"] - (0.7 if row["opaque_backdrop"] == "1" else (0.29 if row["dark"] == "1" else 0.25))) <= 1 / 256 + 0.001
     assert material["edge_gap"] == (0 if row["style"] == "1" else 5)
     rest = regions["panel_rest"]["logical_rect"]
     drawn = regions["panel_drawn"]["logical_rect"]

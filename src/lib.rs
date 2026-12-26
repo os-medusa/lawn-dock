@@ -7,6 +7,8 @@ use std::{
 };
 pub const APP_ID: &str = "ru.medusium.lawn.Dock";
 pub mod catalog;
+pub mod material;
+pub mod preferences;
 pub use catalog::{Application, Catalog, application_id};
 fn absolute_env(name: &str) -> Option<PathBuf> {
     env::var_os(name)
@@ -132,6 +134,33 @@ impl Pins {
         pins.save(path)?;
         Ok(pins)
     }
+    /// First-start import under the same stable lock as CLI edits. An existing
+    /// file (even an explicitly empty file) is authoritative and never reseeded.
+    pub fn seed_if_absent(path: &Path, seed: impl IntoIterator<Item = String>) -> io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        fs::create_dir_all(parent)?;
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(parent.join("pins.lock"))?;
+        lock.lock()?;
+        match fs::symlink_metadata(path) {
+            Ok(_) => Self::load(path),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let mut pins = Self::default();
+                for id in seed {
+                    pins.pin(&id);
+                }
+                pins.save(path)?;
+                Ok(pins)
+            }
+            Err(e) => Err(e),
+        }
+    }
     fn save(&self, path: &Path) -> io::Result<()> {
         use std::{
             io::Write,
@@ -244,3 +273,33 @@ pub fn dock_entries(pins: &Pins, tasks: &Tasks) -> Vec<DockEntry> {
     }
     rows
 }
+
+#[cfg(test)]
+mod seed_tests {
+    use super::*;
+    #[test]
+    fn seed_preserves_empty_and_existing() {
+        let dir = std::env::temp_dir().join(format!("lawn-dock-seed-{}", std::process::id()));
+        let p = dir.join("pins");
+        let first = Pins::seed_if_absent(&p, ["a.desktop".into(), "b.desktop".into()]).unwrap();
+        assert_eq!(first.ids(), &["a.desktop", "b.desktop"]);
+        assert_eq!(
+            Pins::seed_if_absent(&p, ["c.desktop".into()]).unwrap(),
+            first
+        );
+        Pins::edit(&p, |pins| {
+            pins.unpin("a.desktop");
+            pins.unpin("b.desktop");
+        })
+        .unwrap();
+        assert!(
+            Pins::seed_if_absent(&p, ["c.desktop".into()])
+                .unwrap()
+                .ids()
+                .is_empty()
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+pub mod presentation;
