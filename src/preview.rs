@@ -13,6 +13,7 @@ use lawn_toolkit::{
     base::dbus::{Bus, Connection},
     ui::{
         appearance::AppearanceWatcher,
+        controls::Button,
         geometry::Color,
         icon::{reload_theme_icons, theme_icon_resolution},
         icon_loader,
@@ -411,21 +412,18 @@ fn themed_icon(name: &str, fallback: &str, extent: f32, w: &Window, cx: &App) ->
             .into_any_element(),
     }
 }
-fn button(
-    id: &str,
-    label: impl Into<gpui::SharedString>,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
+fn button(id: &str, label: impl Into<gpui::SharedString>, theme: &Theme) -> Button {
     let bg = color(theme.alternate_background);
-    div()
-        .id(id.to_owned())
+    let label: gpui::SharedString = label.into();
+    Button::new(id.to_owned())
+        .accessibility_label(label.clone())
         .cursor_pointer()
         .rounded(px(6.))
         .px(px(7.))
         .py(px(4.))
         .text_size(px(12.))
         .hover(move |s| s.bg(bg))
-        .child(label.into())
+        .child(label)
 }
 impl Render for Preview {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -482,7 +480,12 @@ impl Render for Preview {
                     ))
                     .tooltip({
                         let label = label.clone();
-                        move |_, cx| cx.new(|_| Label(label.clone())).into()
+                        move |_, cx| {
+                            cx.new(|_| {
+                                lawn_toolkit::ui::tooltip::TooltipContent::new(label.clone())
+                            })
+                            .into()
+                        }
                     })
                     .on_click(cx.listener(move |s, _, _, cx| s.open(&click, cx)))
                     .on_mouse_down(
@@ -569,10 +572,12 @@ impl Render for Preview {
                     )
                     .child(
                         button("ctx-left", "←", &theme)
+                            .accessibility_label("Move pin left")
                             .on_click(cx.listener(move |s, _, _, cx| s.move_pin(&left, -1, cx))),
                     )
                     .child(
                         button("ctx-right", "→", &theme)
+                            .accessibility_label("Move pin right")
                             .on_click(cx.listener(move |s, _, _, cx| s.move_pin(&right, 1, cx))),
                     )
                     .child(
@@ -678,17 +683,5 @@ impl Render for Preview {
                     .children(available),
             )
             .into_any_element()
-    }
-}
-struct Label(String);
-impl Render for Label {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::current(cx);
-        div()
-            .bg(color(theme.second_background))
-            .text_color(color(theme.text))
-            .rounded(px(6.))
-            .p(px(5.))
-            .child(self.0.clone())
     }
 }
