@@ -18,20 +18,26 @@ struct Scope<I> {
 }
 
 #[derive(Clone, Debug)]
-struct Stage<I> {
+struct Stage<I, S> {
     scope: Scope<I>,
     required: u64,
     input: Vec<Rect>,
+    // None means the caller did not supply a complete semantic identity.
+    semantics: Option<S>,
 }
 
-impl<I: Eq> Stage<I> {
-    fn matches(&self, observed: &Scope<I>, generation: u64) -> bool {
-        self.scope.identity == observed.identity
-            && self.scope.extent == observed.extent
+impl<I: Eq> Scope<I> {
+    fn compatible(&self, observed: &Self) -> bool {
+        self.identity == observed.identity
+            && self.extent == observed.extent
             // Before the first buffer there may be no wl_surface.enter.
             // The task authority owner independently insists on a unique output.
-            && self.scope.output.as_ref().is_none_or(|name| observed.output.as_ref() == Some(name))
-            && generation >= self.required
+            && self.output.as_ref().is_none_or(|name| observed.output.as_ref() == Some(name))
+    }
+}
+impl<I: Eq, S> Stage<I, S> {
+    fn matches(&self, observed: &Scope<I>, generation: u64) -> bool {
+        self.scope.compatible(observed) && generation >= self.required
     }
 }
 
@@ -41,29 +47,91 @@ struct Applied<I> {
     input: Vec<Rect>,
 }
 
-struct Ledger<I> {
-    staged: Option<Stage<I>>,
+struct Ledger<I, S = ()> {
+    staged: Option<Stage<I, S>>,
     applied: Option<Applied<I>>,
+    last_scope: Option<Scope<I>>,
     // Only one wake while a compatible presentation awaits region promotion.
     notified: bool,
 }
 
-impl<I: Eq + Clone> Ledger<I> {
+impl<I: Eq + Clone, S: PartialEq> Ledger<I, S> {
     fn new() -> Self {
         Self {
             staged: None,
             applied: None,
+            last_scope: None,
             notified: false,
         }
     }
+    // Observe live scope even without a paint. A departed output/extent
+    // cannot silently revive an otherwise identical old hit tree on return.
+    fn observe_scope(&mut self, current: Option<&Scope<I>>) {
+        if self.staged.is_some()
+            && current.is_none_or(|scope| {
+                self.staged
+                    .as_ref()
+                    .is_some_and(|stage| !stage.scope.compatible(scope))
+                    || self
+                        .last_scope
+                        .as_ref()
+                        .is_some_and(|last| !last.compatible(scope))
+            })
+        {
+            self.invalidate();
+        }
+        self.last_scope = current.cloned();
+    }
+
     fn stage(&mut self, scope: Scope<I>, last_presented: u64, input: Vec<Rect>) -> bool {
-        self.staged = last_presented.checked_add(1).map(|required| Stage {
+        self.stage_inner(scope, last_presented, input, None)
+    }
+
+    fn stage_with_semantics(
+        &mut self,
+        scope: Scope<I>,
+        last_presented: u64,
+        input: Vec<Rect>,
+        semantics: S,
+    ) -> bool {
+        self.stage_inner(scope, last_presented, input, Some(semantics))
+    }
+
+    fn stage_inner(
+        &mut self,
+        scope: Scope<I>,
+        last_presented: u64,
+        input: Vec<Rect>,
+        semantics: Option<S>,
+    ) -> bool {
+        self.observe_scope(Some(&scope));
+        let Some(required) = last_presented.checked_add(1) else {
+            self.invalidate();
+            return false;
+        };
+        // A visual-only paint may change hover/tint/shadow without changing
+        // any hit target. Preserve exactly the preceding required generation
+        // ONLY when scope, region and known semantic descriptor are identical.
+        // A pending identical tree stays pending: this does not manufacture
+        // a successful submission or prematurely promote its input region.
+        if semantics.is_some()
+            && self.staged.as_ref().is_some_and(|previous| {
+                previous.scope == scope
+                    && previous.input == input
+                    && previous.semantics == semantics
+                    && previous.required <= required
+            })
+        {
+            return true;
+        }
+        self.staged = Some(Stage {
             scope,
             required,
             input,
+            semantics,
         });
         self.notified = false;
-        self.staged.is_some()
+        true
     }
     fn needs_apply(&self, observed: &Scope<I>, generation: u64) -> bool {
         self.staged.as_ref().is_some_and(|stage| {
@@ -105,6 +173,7 @@ impl<I: Eq + Clone> Ledger<I> {
             .applied
             .as_ref()
             .is_some_and(|old| old.input.is_empty() && Some(&old.scope) == scope.as_ref());
+        self.last_scope = scope.clone();
         self.applied = scope.map(|scope| Applied {
             scope,
             input: Vec::new(),
@@ -144,7 +213,7 @@ mod native {
     use wayland_client::{Proxy, backend::ObjectId};
 
     type NativeScope = Scope<(ObjectId, ObjectId)>;
-    type NativeLedger = Ledger<(ObjectId, ObjectId)>;
+    type NativeLedger<S> = Ledger<(ObjectId, ObjectId), S>;
 
     fn configured(native: &NativeWaylandWindow) -> Option<(NativeScope, u64)> {
         if !native.is_alive() {
@@ -176,12 +245,12 @@ mod native {
         Some((scope, p.presentation_generation))
     }
 
-    pub struct PresentationGate {
+    pub struct PresentationGate<S: PartialEq + 'static = ()> {
         native: Rc<NativeWaylandWindow>,
-        model: Rc<RefCell<NativeLedger>>,
+        model: Rc<RefCell<NativeLedger<S>>>,
         _dispatch: NativeWaylandDispatch,
     }
-    impl PresentationGate {
+    impl<S: PartialEq + 'static> PresentationGate<S> {
         /// Subscribe on the real GPUI host dispatch loop. Wake only when a
         /// successful matching presentation has region work to promote.
         pub fn attach(window: &Window) -> Option<(Self, async_channel::Receiver<()>)> {
@@ -192,7 +261,7 @@ mod native {
             // Don't let the first successful buffer expose whole-window input
             // while its exact region hasn't yet been admitted.
             window.set_input_region(Some(&[]));
-            let model = Rc::new(RefCell::new(NativeLedger::new()));
+            let model = Rc::new(RefCell::new(NativeLedger::<S>::new()));
             let (wake, receiver) = async_channel::bounded(1);
             let dispatch = {
                 let weak_native = Rc::downgrade(&native);
@@ -208,10 +277,12 @@ mod native {
                         if !native.is_alive() {
                             return false;
                         }
-                        let Some((scope, generation)) = observed(&native) else {
+                        let Ok(mut ledger) = model.try_borrow_mut() else {
                             return true;
                         };
-                        let Ok(mut ledger) = model.try_borrow_mut() else {
+                        let current = configured(&native).map(|(scope, _)| scope);
+                        ledger.observe_scope(current.as_ref());
+                        let Some((scope, generation)) = observed(&native) else {
                             return true;
                         };
                         if !ledger.notified && ledger.needs_apply(&scope, generation) {
@@ -252,17 +323,20 @@ mod native {
             root.role == actual.role && root.surface == actual.surface
         }
 
-        /// Call on every real hit-tree render, even when region geometry did
-        /// not change. A failed paint cannot admit new, unseen callbacks.
-        pub fn stage(&self, window: &Window, input: Vec<Bounds<Pixels>>) -> bool {
+        fn prepare_stage(
+            &self,
+            window: &Window,
+            input: Vec<Bounds<Pixels>>,
+        ) -> Option<(NativeScope, u64, Vec<Rect>)> {
             if !self.same_window(window) {
                 self.model.borrow_mut().clear(None);
-                return false;
+                return None;
             }
             let Some((scope, generation)) = configured(&self.native) else {
-                return false;
+                self.model.borrow_mut().observe_scope(None);
+                return None;
             };
-            let rects: Vec<_> = input
+            let rects = input
                 .into_iter()
                 .filter_map(|r| {
                     clip_rect(
@@ -276,16 +350,50 @@ mod native {
                     )
                 })
                 .collect();
+            Some((scope, generation, rects))
+        }
+
+        /// A scrollable menu's rendered row positions are owned by GPUI's
+        /// scroll container. Without its exact offset, conservatively require
+        /// a fresh successfully presented hit tree on every menu render.
+        pub fn stage(&self, window: &Window, input: Vec<Bounds<Pixels>>) -> bool {
+            let Some((scope, generation, rects)) = self.prepare_stage(window, input) else {
+                return false;
+            };
             self.model.borrow_mut().stage(scope, generation, rects)
+        }
+
+        /// A complete typed semantic descriptor permits a visual-only repaint
+        /// to retain an already admitted hit tree. The owner MUST include
+        /// every actionable key, geometry, semantic choice and relevant menu
+        /// identity, and invalidate before changes in the interpreting model.
+        /// Exact equality of scope, normalized region and descriptor is
+        /// required; a pending identical scene does not become admitted.
+        pub fn stage_with_semantics(
+            &self,
+            window: &Window,
+            input: Vec<Bounds<Pixels>>,
+            semantics: S,
+        ) -> bool {
+            let Some((scope, generation, rects)) = self.prepare_stage(window, input) else {
+                return false;
+            };
+            self.model
+                .borrow_mut()
+                .stage_with_semantics(scope, generation, rects, semantics)
         }
 
         /// Check before every actionable press/release, menu choice or drag
         /// commit in the current hit-tree. Never synthesize success on resize.
         pub fn presented(&self, window: &Window) -> bool {
-            self.same_window(window)
-                && observed(&self.native).is_some_and(|(scope, generation)| {
-                    self.model.borrow().allow(&scope, generation)
-                })
+            if !self.same_window(window) {
+                return false;
+            }
+            let mut model = self.model.borrow_mut();
+            let current = configured(&self.native).map(|(scope, _)| scope);
+            model.observe_scope(current.as_ref());
+            observed(&self.native)
+                .is_some_and(|(scope, generation)| model.allow(&scope, generation))
         }
 
         /// Run in the actual window update after a native wake. No view notify
@@ -295,11 +403,17 @@ mod native {
             if !self.same_window(window) {
                 return false;
             }
-            let Some((scope, generation)) = observed(&self.native) else {
-                return false;
-            };
-            let Some(input) = self.model.borrow_mut().take_apply(&scope, generation) else {
-                return false;
+            let input = {
+                let mut model = self.model.borrow_mut();
+                let current = configured(&self.native).map(|(scope, _)| scope);
+                model.observe_scope(current.as_ref());
+                let Some((scope, generation)) = observed(&self.native) else {
+                    return false;
+                };
+                let Some(input) = model.take_apply(&scope, generation) else {
+                    return false;
+                };
+                input
             };
             let bounds: Vec<_> = input
                 .into_iter()
@@ -355,7 +469,7 @@ mod tests {
     #[test]
     fn failed_draw_never_admits_unseen_hit_tree_even_when_geometry_equal() {
         let a = scope(1, (100, 100));
-        let mut ledger = Ledger::new();
+        let mut ledger = Ledger::<_, ()>::new();
         assert!(ledger.stage(a.clone(), 0, vec![rect(0)]));
         assert!(!ledger.allow(&a, 0) && !ledger.needs_apply(&a, 0));
         assert_eq!(ledger.take_apply(&a, 1), Some(vec![rect(0)]));
@@ -371,7 +485,7 @@ mod tests {
     #[test]
     fn stale_extent_role_output_and_epoch_clear_do_not_promote() {
         let a = scope(1, (100, 100));
-        let mut ledger = Ledger::new();
+        let mut ledger = Ledger::<_, ()>::new();
         ledger.stage(a.clone(), 4, vec![rect(0)]);
         assert!(!ledger.needs_apply(&scope(1, (100, 200)), 5));
         assert!(!ledger.needs_apply(&scope(2, (100, 100)), 5));
@@ -390,7 +504,7 @@ mod tests {
     #[test]
     fn same_extent_failed_resize_stage_replaced_and_wake_coalesced() {
         let a = scope(1, (100, 100));
-        let mut ledger = Ledger::new();
+        let mut ledger = Ledger::<_, ()>::new();
         ledger.stage(a.clone(), 10, vec![rect(0)]);
         ledger.notified = true;
         ledger.stage(a.clone(), 10, vec![rect(40)]);
@@ -405,7 +519,7 @@ mod tests {
     #[test]
     fn model_change_between_render_and_action_invalidates_old_hit_tree() {
         let a = scope(1, (100, 100));
-        let mut ledger = Ledger::new();
+        let mut ledger = Ledger::<_, ()>::new();
         ledger.stage(a.clone(), 1, vec![rect(0)]);
         assert_eq!(ledger.take_apply(&a, 2), Some(vec![rect(0)]));
         assert!(ledger.allow(&a, 2));
@@ -418,6 +532,119 @@ mod tests {
         assert!(ledger.allow(&a, 3));
         assert!(!ledger.needs_apply(&a, 3));
     }
+    type TestSlot = (&'static str, (f32, f32, f32, f32));
+    #[derive(Clone, Debug, PartialEq)]
+    struct HitTree {
+        slots: Vec<TestSlot>,
+        menu: Option<(u64, &'static str)>,
+    }
+    fn hit(choice: Option<(u64, &'static str)>) -> HitTree {
+        HitTree {
+            slots: vec![("app", (0., 0., 20., 20.))],
+            menu: choice,
+        }
+    }
+
+    #[test]
+    fn identical_visual_paint_preserves_admission_but_identical_pending_does_not() {
+        let a = scope(1, (100, 100));
+        let mut ledger = Ledger::<_, HitTree>::new();
+        assert!(ledger.stage_with_semantics(a.clone(), 0, vec![rect(0)], hit(None)));
+        assert!(ledger.stage_with_semantics(a.clone(), 0, vec![rect(0)], hit(None)));
+        assert!(!ledger.allow(&a, 0));
+        assert!(!ledger.needs_apply(&a, 0));
+        assert_eq!(ledger.take_apply(&a, 1), Some(vec![rect(0)]));
+        assert!(ledger.allow(&a, 1));
+        assert!(ledger.stage_with_semantics(a.clone(), 1, vec![rect(0)], hit(None)));
+        // A visual-only paint attempt fails; the actual visible semantic
+        // scene, native region, role, extent, output remain exactly the same.
+        assert!(ledger.allow(&a, 1));
+        assert!(!ledger.needs_apply(&a, 1));
+        // Another actual successful buffer should not queue redundant region work.
+        assert!(ledger.stage_with_semantics(a.clone(), 2, vec![rect(0)], hit(None)));
+        assert!(ledger.allow(&a, 2));
+    }
+
+    #[test]
+    fn changed_choice_key_or_subpixel_geometry_requires_real_submission() {
+        let a = scope(1, (100, 100));
+        let mut ledger = Ledger::<_, HitTree>::new();
+        ledger.stage_with_semantics(a.clone(), 0, vec![rect(0)], hit(Some((1, "Open"))));
+        assert_eq!(ledger.take_apply(&a, 1), Some(vec![rect(0)]));
+        assert!(ledger.allow(&a, 1));
+        // Same region and menu token, different semantic action.
+        ledger.stage_with_semantics(a.clone(), 1, vec![rect(0)], hit(Some((1, "Close"))));
+        assert!(!ledger.allow(&a, 1));
+        ledger.stage_with_semantics(a.clone(), 1, vec![rect(0)], hit(Some((1, "Close"))));
+        assert!(!ledger.allow(&a, 1)); // repeated failed semantic paint stays pending
+        assert!(ledger.allow(&a, 2));
+        let mut changed = hit(Some((1, "Close")));
+        changed.slots[0].1.0 = 0.25; // same normalized input, distinct actual hit box
+        ledger.stage_with_semantics(a.clone(), 2, vec![rect(0)], changed.clone());
+        assert!(!ledger.allow(&a, 2));
+        assert!(ledger.allow(&a, 3));
+        changed.slots[0].0 = "new-app";
+        ledger.stage_with_semantics(a.clone(), 3, vec![rect(0)], changed.clone());
+        assert!(!ledger.allow(&a, 3));
+        assert!(ledger.allow(&a, 4));
+        changed.menu = Some((2, "Close")); // replaced menu, same row semantics
+        ledger.stage_with_semantics(a.clone(), 4, vec![rect(0)], changed);
+        assert!(!ledger.allow(&a, 4));
+        assert!(ledger.allow(&a, 5));
+    }
+
+    #[test]
+    fn real_input_region_reentry_and_explicit_revocation_cannot_reuse_old_gate() {
+        let a = scope(1, (100, 100));
+        let mut ledger = Ledger::<_, HitTree>::new();
+        ledger.stage_with_semantics(a.clone(), 0, vec![rect(0)], hit(None));
+        ledger.take_apply(&a, 1).unwrap();
+        ledger.stage_with_semantics(a.clone(), 1, vec![rect(10)], hit(None));
+        assert!(!ledger.allow(&a, 1));
+        assert!(!ledger.allow(&a, 2)); // new region still not promoted
+        assert_eq!(ledger.take_apply(&a, 2), Some(vec![rect(10)]));
+        assert!(ledger.allow(&a, 2));
+        let mut b = a.clone();
+        b.output = Some("DP-2".into());
+        ledger.observe_scope(Some(&b));
+        assert!(!ledger.allow(&a, 2)); // reentry without a new render stays closed
+        ledger.observe_scope(Some(&a));
+        assert!(!ledger.allow(&a, 2));
+        ledger.stage_with_semantics(a.clone(), 2, vec![rect(10)], hit(None));
+        assert!(!ledger.allow(&a, 2));
+        assert!(ledger.allow(&a, 3));
+        ledger.observe_scope(Some(&scope(1, (100, 200))));
+        assert!(!ledger.allow(&a, 3));
+        ledger.stage_with_semantics(a.clone(), 3, vec![rect(10)], hit(None));
+        assert!(ledger.allow(&a, 4));
+        ledger.invalidate();
+        ledger.stage_with_semantics(a.clone(), 4, vec![rect(10)], hit(None));
+        assert!(!ledger.allow(&a, 4));
+        assert!(ledger.allow(&a, 5));
+        ledger.clear(Some(a.clone()));
+        ledger.stage_with_semantics(a.clone(), 5, vec![rect(10)], hit(None));
+        assert!(!ledger.allow(&a, 5) && !ledger.allow(&a, 6));
+        assert_eq!(ledger.take_apply(&a, 6), Some(vec![rect(10)]));
+        assert!(ledger.allow(&a, 6));
+        ledger.observe_scope(Some(&scope(2, (100, 100))));
+        assert!(!ledger.allow(&a, 6));
+    }
+
+    #[test]
+    fn initial_output_discovery_is_compatible_but_known_output_withdrawal_is_not() {
+        let a = scope(1, (100, 100));
+        let mut initial = a.clone();
+        initial.output = None;
+        let mut ledger = Ledger::<_, HitTree>::new();
+        ledger.stage_with_semantics(initial.clone(), 0, vec![rect(0)], hit(None));
+        ledger.observe_scope(Some(&a));
+        assert_eq!(ledger.take_apply(&a, 1), Some(vec![rect(0)]));
+        assert!(ledger.allow(&a, 1));
+        ledger.observe_scope(Some(&initial));
+        ledger.observe_scope(Some(&a));
+        assert!(!ledger.allow(&a, 1));
+    }
+
     #[test]
     fn integer_input_clips_without_expanding_fractional_area() {
         assert_eq!(

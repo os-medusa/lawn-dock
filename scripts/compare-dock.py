@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Compare actual source Dock PNGs to actual production GPUI black/white renders.
+"""Compare actual source Window::grab PNGs to actual GPUI black/white renders.
+
+Cutefish Toolkit 75e3245d window_compositing.cpp:621 (View::paintFlat)
+does not apply view transforms. The exported -content.png is a flat grab,
+not actual magnified artwork. Window::grab (window.cpp:685) invokes real
+paintTree/layerMatrix and writes premultiplied BGRA, stored in PNG as raw
+unpremultiplied Image bytes (image.cpp:27). Use its actual alpha and RGB
+premultiplied channels directly; black RGB is raw, white is raw + (255-A).
+Validate static flat-vs-window equivalence independently, never double
+premultiply and never claim compositor glass pixels.
 
 Geometry/state gates fail independently of glyph differences. Pixel metrics
 are measured per actual rendered icon, never a screenshot of a mockup.
@@ -50,8 +59,26 @@ def crop_box(r, im):
     return (max(0,x),max(0,y),min(im.width,x+w),min(im.height,y+h))
 
 def on_backdrop(rgba, b):
-    bg = Image.new("RGBA", rgba.size, (b,b,b,255))
-    return Image.alpha_composite(bg,rgba).convert("RGB")
+    # Window::grab is premultiplied even though its PNG encoder marks it
+    # unpremultiplied. Composite those actual bytes exactly.
+    premul=rgba.convert("RGB")
+    if b==0:
+        return premul
+    assert b==255
+    complement=ImageChops.invert(rgba.getchannel("A"))
+    return ImageChops.add(premul,Image.merge("RGB",(complement,)*3))
+
+def verify_window_source(window,flat,transformed,prefix):
+    assert window.size==flat.size
+    wa=window.getchannel("A")
+    # Premultiplied transparent content must have every color <= alpha.
+    assert wa.getextrema()[0]==0 and wa.getextrema()[1]==255,prefix
+    for channel in window.convert("RGB").split():
+        assert ImageChops.subtract(channel,wa).getextrema()[1]==0,prefix
+    if not transformed:
+        assert ImageChops.difference(wa,flat.getchannel("A")).getextrema()==(0,0),prefix
+        black=Image.alpha_composite(Image.new("RGBA",flat.size,(0,0,0,255)),flat).convert("RGB")
+        assert ImageChops.difference(black,window.convert("RGB")).getbbox() is None,prefix
 
 def centered(im, size, bg):
     canvas = Image.new("RGB",size,(bg,bg,bg))
@@ -113,7 +140,9 @@ wanted={(c,s) for c in CASES for s in SCALES}
 assert len(original_rows)==len(native_rows)==len(wanted)==36
 assert {(r["case"],r["scale"]) for r in original_rows}==wanted
 assert {(r["case"],r["scale"]) for r in native_rows}==wanted
-report={"comparison":"actual original C++ DockWindow content vs actual native GPUI strip black/white composites",
+report={"comparison":"actual original C++ Window::grab transformed client pixels vs actual native GPUI strip black/white composites",
+        "original_capture":"Window::grab paints real layer transforms, PNG raw premultiplied RGB + alpha; static checked against flat content",
+        "flat_capture_limitation":"View::grab paintFlat does not apply view transforms, so it is not magnified icon evidence",
         "glass_pixels":"not compared; compositor-owned material declarations only",
         "geometry_tolerance_logical_px":1.0,"pixel_gate_enabled":args.require_pixel_parity,
         "cases":[],"geometry_failures":[],"pixel_differences":[],"material_differences":[]}
@@ -122,7 +151,9 @@ for case,scale_str in sorted(wanted):
     scale=float(scale_str)
     orc=rects(orig/f"{prefix}.regions.tsv")
     nrc=rects(nativ/f"{prefix}.regions.tsv")
-    oc=Image.open(orig/f"{prefix}-content.png").convert("RGBA")
+    oc=Image.open(orig/f"{prefix}.png").convert("RGBA")
+    flat=Image.open(orig/f"{prefix}-content.png").convert("RGBA")
+    verify_window_source(oc,flat,case=="floating-bottom-magnified",prefix)
     nb=Image.open(nativ/f"{prefix}-black.png").convert("RGB")
     nw=Image.open(nativ/f"{prefix}-white.png").convert("RGB")
     assert nb.size==nw.size

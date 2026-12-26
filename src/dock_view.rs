@@ -1,11 +1,21 @@
-// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
+// SPDX-License-Identifier: MIT AND BSD-3-Clause
+// Running-dot AA strip geometry adapted from Cutefish Toolkit
+// 75e3245d src/ui/smooth_rectangle.cpp, BSD-3-Clause.
+// See LICENSES/Cutefish-BSD-3-Clause.txt.
 //! Production and visual fixture renderer of the actual source-shaped strip.
 use gpui::{
     AnyElement, App, Bounds, Div, IntoElement, ParentElement, Pixels, Styled, Window, div, point,
     px, rgba, size,
 };
 use lawn_toolkit::ui::{
-    icon::theme_icon_resolution, icon_loader, image_view::ImageView, theme::Theme,
+    geometry::{Color, RectF},
+    icon::theme_icon_resolution,
+    icon_loader,
+    image::Image,
+    image_view::ImageView,
+    painter::PainterState,
+    theme::Theme,
 };
 use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -91,14 +101,264 @@ pub enum MaterialMode {
     #[allow(dead_code)]
     TransparentFixture,
 }
+/// Original toolkit rectangles snap towards whole device pixels; a 1 logical
+/// divider becomes one full device column at 1.5x, not a blended 1.5px line.
+fn snapped_rect(rect: Rect, scale: f64) -> Rect {
+    snapped_rect_f64(
+        RectF {
+            x: f64::from(rect.x),
+            y: f64::from(rect.y),
+            width: f64::from(rect.w),
+            height: f64::from(rect.h),
+        },
+        scale,
+    )
+}
+fn snapped_rect_f64(rect: RectF, scale: f64) -> Rect {
+    let painter = PainterState::new(scale, rect);
+    let q = painter.logical_device_rect(painter.snapped_rect(rect));
+    Rect::new(q.x as f32, q.y as f32, q.width as f32, q.height as f32)
+}
+// Source ThemeIcon::paint iconRect() and DockIcon::SvgFace::paint. Keep
+// actual logical geometry and hit testing untouched. At rest (or the exact
+// peak raster) the original paints a square on integral device pixels.
+// During transformed/revealing neighbors, preserve the interpolated bounds.
+fn artwork_paint_rect(item: &VisualItem, scale: f64) -> Rect {
+    let rect = item.icon;
+    let raster = f64::from(item.raster_logical);
+    if !rect.valid()
+        || !scale.is_finite()
+        || scale <= 0.
+        || (f64::from(rect.w) - raster).abs() > 1e-4
+        || (f64::from(rect.h) - raster).abs() > 1e-4
+    {
+        return rect;
+    }
+    match item.artwork {
+        Artwork::Launchpad | Artwork::Missing => snapped_rect(rect, scale),
+        Artwork::Theme { .. } => {
+            let extent = (raster * scale).round().max(1.) / scale;
+            snapped_rect_f64(
+                RectF {
+                    x: f64::from(rect.x) + (f64::from(rect.w) - extent) / 2.,
+                    y: f64::from(rect.y) + (f64::from(rect.h) - extent) / 2.,
+                    width: extent,
+                    height: extent,
+                },
+                scale,
+            )
+        }
+    }
+}
+
+// Source DotIcon::paint calls drawSmoothRectangle; the explicit,
+// premultiplied source AA strip differs from a generic GPUI rounded quad
+// (notably one extra antialias pixel around a 4px disc). Raster only this
+// tiny, immutable alpha mask through the existing Toolkit ImageView path.
+// Cache by geometry/color/physical subpixel phase, never task identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct DotKey {
+    scale: u64,
+    phase_x: u64,
+    phase_y: u64,
+    w: u32,
+    h: u32,
+    color: u32,
+    pixels: (u32, u32),
+}
+#[derive(Clone, Copy)]
+struct DotPlacement {
+    rect: Rect,
+    key: DotKey,
+    phase_x: f64,
+    phase_y: f64,
+    pixels: (u32, u32),
+}
+fn dot_placement(dot: Rect, scale: f64, color: Color) -> Option<DotPlacement> {
+    if !dot.valid() || !scale.is_finite() || !(0.25..=8.).contains(&scale) {
+        return None;
+    }
+    let x = f64::from(dot.x) * scale;
+    let y = f64::from(dot.y) * scale;
+    let w = f64::from(dot.w) * scale;
+    let h = f64::from(dot.h) * scale;
+    // The source shader moves vertices by at most one physical pixel.
+    // Two pixels of padding ensure its transparent AA fringe never clips.
+    let left = x.floor() - 2.;
+    let top = y.floor() - 2.;
+    let width = (x + w).ceil() + 2. - left;
+    let height = (y + h).ceil() + 2. - top;
+    if !(1. ..=128.).contains(&width) || !(1. ..=128.).contains(&height) {
+        return None;
+    }
+    let phase_x = x - left;
+    let phase_y = y - top;
+    let key = DotKey {
+        scale: scale.to_bits(),
+        phase_x: phase_x.to_bits(),
+        phase_y: phase_y.to_bits(),
+        w: dot.w.to_bits(),
+        h: dot.h.to_bits(),
+        color: color.argb(),
+        pixels: (width as u32, height as u32),
+    };
+    Some(DotPlacement {
+        rect: Rect::new(
+            (left / scale) as f32,
+            (top / scale) as f32,
+            (width / scale) as f32,
+            (height / scale) as f32,
+        ),
+        key,
+        phase_x,
+        phase_y,
+        pixels: (width as u32, height as u32),
+    })
+}
+
+#[derive(Clone, Copy)]
+struct AaVertex {
+    x: f32,
+    y: f32,
+    alpha: f64,
+}
+fn shader_offset(offset: f32, scale: f64) -> f32 {
+    if offset == 0. {
+        return 0.;
+    }
+    let d = f64::from(offset.abs()) * scale;
+    let numerator = (d - 0.5) * 0.5;
+    let factor = if numerator < 0. {
+        1.
+    } else if d == 0.5 {
+        0.
+    } else {
+        (numerator / ((d - 0.5) * (d - 0.5))).min(1.)
+    };
+    (d * factor).copysign(f64::from(offset)) as f32
+}
+fn strip_alpha(strip: &[AaVertex], x: f64, y: f64) -> f64 {
+    // The source raster uses two untextured triangle strips and samples
+    // the interpolated alpha at device pixel centres.
+    let mut result: f64 = 0.;
+    for tri in strip.windows(3) {
+        let [a, b, c] = [tri[0], tri[1], tri[2]];
+        let (ax, ay, bx, by, cx, cy) = (
+            f64::from(a.x),
+            f64::from(a.y),
+            f64::from(b.x),
+            f64::from(b.y),
+            f64::from(c.x),
+            f64::from(c.y),
+        );
+        let denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+        if denom.abs() <= 1e-9 {
+            continue;
+        }
+        let u = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / denom;
+        let v = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / denom;
+        let w = 1. - u - v;
+        if u.min(v).min(w) >= -1e-8 {
+            result = result.max(u * a.alpha + v * b.alpha + w * c.alpha);
+        }
+    }
+    result.clamp(0., 255.)
+}
+fn source_dot_mask(dot: Rect, scale: f64, color: Color, placement: DotPlacement) -> Image {
+    let width = dot.w;
+    let height = dot.h;
+    // Match the original C++ float geometry and double angle/screen scale.
+    let radius = (width.min(height) * 0.4999).min(width / 2.);
+    let delta = width.min(height) * 0.5;
+    let segments = (f64::from(radius) * std::f64::consts::PI / 6.)
+        .ceil()
+        .clamp(3., 18.) as usize;
+    let vertex = |x: f32, y: f32, dx: f32, dy: f32, alpha: f64| AaVertex {
+        x: (placement.phase_x + f64::from(x) * scale) as f32 + shader_offset(dx, scale),
+        y: (placement.phase_y + f64::from(y) * scale) as f32 + shader_offset(dy, scale),
+        alpha,
+    };
+    let mut rows = Vec::with_capacity(2 * (segments + 1));
+    for part in 0..2 {
+        let cy = if part == 0 { radius } else { height - radius };
+        let left = radius;
+        let right = width - radius;
+        for i in 0..=segments {
+            let angle = (part as f64 + i as f64 / segments as f64) * std::f64::consts::PI / 2.;
+            let cos = angle.cos() as f32;
+            let sin = angle.sin() as f32;
+            let y = cy - radius * cos;
+            let xl = left - radius * sin;
+            let xr = right + radius * sin;
+            let dp = if part == 0 {
+                (delta - y).max(0.)
+            } else {
+                (height - y - delta).min(0.)
+            };
+            let edge = if part == 0 { -delta } else { delta };
+            let alpha = f64::from(color.a);
+            rows.push([
+                vertex(xr, y, width - xr - delta, dp, alpha),
+                vertex(xl, y, delta - xl, dp, alpha),
+                vertex(xr, y, delta, edge, 0.),
+                vertex(xl, y, -delta, edge, 0.),
+            ]);
+        }
+    }
+    let mut fill = Vec::with_capacity(rows.len() * 2);
+    let mut ring = Vec::with_capacity(rows.len() * 4 + 2);
+    for row in &rows {
+        fill.extend([row[0], row[1]]);
+    }
+    let last = rows[rows.len() - 1];
+    ring.extend([last[1], last[3]]);
+    for row in rows.iter().rev() {
+        ring.extend([row[0], row[2]]);
+    }
+    for row in &rows {
+        ring.extend([row[1], row[3]]);
+    }
+    let (w, h) = placement.pixels;
+    let mut image = Image::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let (px, py) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let a = strip_alpha(&fill, px, py);
+            let b = strip_alpha(&ring, px, py);
+            // The original drawStrip passes use SourceOver.
+            let alpha = (a + b * (1. - a / 255.)).round().clamp(0., 255.) as u8;
+            image.set_pixel(x, y, Color { a: alpha, ..color });
+        }
+    }
+    image
+}
 #[derive(Default)]
 pub struct ArtworkCache {
     embedded: BTreeMap<(u8, u32, bool), ImageView>,
+    running_dots: BTreeMap<DotKey, ImageView>,
 }
 impl ArtworkCache {
+    fn dot(&mut self, dot: Rect, color: Color, scale: f64) -> Option<(Rect, ImageView)> {
+        let p = dot_placement(dot, scale, color)?;
+        if let Some(view) = self.running_dots.get(&p.key) {
+            return Some((p.rect, view.clone()));
+        }
+        let image = source_dot_mask(dot, scale, color, p);
+        let view = ImageView::new("");
+        view.set_image(&image, scale);
+        // Hard finite bound even when the pointer traverses many phases.
+        // A stationary icon shares its cache entry across redraws.
+        if self.running_dots.len() >= 64 {
+            self.running_dots.clear();
+        }
+        self.running_dots.insert(p.key, view.clone());
+        Some((p.rect, view))
+    }
     fn embedded(&mut self, kind: u8, logical: i32, scale: f64, dimmed: bool) -> Option<ImageView> {
-        let pixels = (f64::from(logical.max(1)) * scale.max(1.))
-            .round()
+        // SvgFace uses the source Painter::snappedRect extent (floor),
+        // unlike ThemeIcon's explicitly rounded raster side.
+        let pixels = (f64::from(logical.max(1)) * scale + 1e-4)
+            .floor()
             .clamp(1., 1024.) as u32;
         let key = (kind, pixels, dimmed);
         if let Some(v) = self.embedded.get(&key) {
@@ -236,13 +496,16 @@ pub fn render_strip(
         if d.rect.valid() && d.opacity > 0. {
             let rgb = if theme.dark_mode { 0xffffff } else { 0 };
             let a = (d.opacity.clamp(0., 1.) * 255.).round() as u32;
-            root = root.child(absolute(d.rect).bg(rgba((rgb << 8) | a)));
+            root = root.child(
+                absolute(snapped_rect(d.rect, f64::from(window.scale_factor())))
+                    .bg(rgba((rgb << 8) | a)),
+            );
         }
     }
     for item in &frame.items {
         if item.icon.valid() && item.opacity > 0. {
             root = root.child(
-                absolute(item.icon)
+                absolute(artwork_paint_rect(item, f64::from(window.scale_factor())))
                     .opacity(item.opacity.clamp(0., 1.))
                     .child(assets.art(
                         &item.artwork,
@@ -257,12 +520,99 @@ pub fn render_strip(
         if item.opacity >= 1.
             && let Some(dot) = item.dot.filter(|r| r.valid())
         {
-            root = root.child(
-                absolute(dot)
-                    .rounded(px(dot.w.min(dot.h) / 2.))
-                    .bg(gpui::Rgba::from(theme.text)),
-            );
+            if let Some((rect, view)) =
+                assets.dot(dot, theme.text, f64::from(window.scale_factor()))
+            {
+                root = root.child(absolute(rect).child(view.element(format!("dot-{}", item.key))));
+            } else {
+                // Defensive fallback for invalid/extreme display sizes only.
+                root = root.child(
+                    absolute(dot)
+                        .rounded(px(dot.w.min(dot.h) / 2.))
+                        .bg(gpui::Rgba::from(theme.text)),
+                );
+            }
         }
     }
     root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn source_divider_and_icon_device_snapping() {
+        let r = snapped_rect(Rect::new(784.5, 22., 1., 48.), 1.);
+        assert_eq!(r, Rect::new(785., 22., 1., 48.));
+        let r = snapped_rect(Rect::new(784.5, 22., 1., 48.), 1.5);
+        assert!((r.x * 1.5 - 1177.).abs() < 1e-3);
+        assert!((r.w * 1.5 - 1.).abs() < 1e-3);
+        let mut item = VisualItem {
+            key: "a".into(),
+            label: "a".into(),
+            artwork: Artwork::Launchpad,
+            icon: Rect::new(571., 19., 54., 54.),
+            slot: Rect::default(),
+            dot: None,
+            opacity: 1.,
+            raster_logical: 54,
+            dimmed: false,
+            interactive: true,
+        };
+        let svg = artwork_paint_rect(&item, 1.25);
+        assert!((svg.w * 1.25 - 67.).abs() < 1e-3);
+        item.artwork = Artwork::Theme {
+            name: "folder".into(),
+            fallback: "folder".into(),
+        };
+        let themed = artwork_paint_rect(&item, 1.25);
+        assert!((themed.w * 1.25 - 68.).abs() < 1e-3);
+        let themed = artwork_paint_rect(&item, 1.5);
+        assert!((themed.y * 1.5 - 29.).abs() < 1e-3);
+        assert_eq!(item.icon, Rect::new(571., 19., 54., 54.));
+        item.raster_logical = 96;
+        item.icon = Rect::new(520.77, 58.77, 88.23, 88.23);
+        assert_eq!(artwork_paint_rect(&item, 1.5), item.icon);
+    }
+    #[test]
+    fn source_running_dot_alpha_and_phase_cache_key() {
+        // Actual original reference floating-bottom-light@1x-content.png
+        // ROI x734..742,y79..87; source 4px dot with its AA fringe.
+        let alpha: [[u8; 8]; 8] = [
+            [0, 0, 0, 0, 0, 0, 0, 0],
+            [0, 0, 0, 32, 32, 0, 0, 0],
+            [0, 0, 90, 170, 179, 90, 0, 0],
+            [0, 32, 179, 255, 255, 170, 32, 0],
+            [0, 32, 170, 255, 255, 179, 32, 0],
+            [0, 0, 90, 179, 170, 90, 0, 0],
+            [0, 0, 0, 32, 32, 0, 0, 0],
+            [0, 0, 0, 0, 0, 0, 0, 0],
+        ];
+        let dot = Rect::new(736., 81., 4., 4.);
+        let color = Color::rgb(0x323238);
+        let p = dot_placement(dot, 1., color).unwrap();
+        assert_eq!(p.pixels, (8, 8));
+        let mask = source_dot_mask(dot, 1., color, p);
+        for (y, row) in alpha.iter().enumerate() {
+            for (x, wanted) in row.iter().enumerate() {
+                let c = mask.pixel(x as u32, y as u32);
+                assert_eq!(c.a, *wanted, "source alpha at {x},{y}");
+            }
+        }
+        let a = dot_placement(dot, 1.5, color).unwrap().key;
+        let b = dot_placement(Rect::new(806., 81., 4., 4.), 1.5, color)
+            .unwrap()
+            .key;
+        assert_eq!(a, b);
+        assert_ne!(
+            a,
+            dot_placement(Rect::new(806.25, 81., 4., 4.), 1.5, color)
+                .unwrap()
+                .key
+        );
+        assert_ne!(
+            a,
+            dot_placement(dot, 1.5, Color::rgb(0xffffff)).unwrap().key
+        );
+    }
 }

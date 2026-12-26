@@ -74,6 +74,35 @@ struct Menu {
     confirm: bool,
 }
 
+// Only actionable identities and destinations, not decorative hover, glow
+// or pressed tint. Preserve the previously presented authority through a
+// paint that cannot redirect a physical click to a different action.
+#[derive(Clone, Debug, PartialEq)]
+struct HitTree {
+    direction: Direction,
+    icons: Vec<(String, Rect)>,
+    menu: Option<(u64, Rect, f32, Vec<MenuRow<Choice>>)>,
+}
+impl HitTree {
+    fn new(
+        direction: Direction,
+        frame: &dock_view::VisualFrame,
+        admitted: bool,
+        menu: Option<(u64, Rect, f32, Vec<MenuRow<Choice>>)>,
+    ) -> Self {
+        Self {
+            direction,
+            icons: frame
+                .items
+                .iter()
+                .filter(|i| admitted && i.interactive && i.opacity > 0.)
+                .map(|i| (i.key.clone(), i.slot))
+                .collect(),
+            menu,
+        }
+    }
+}
+
 fn dock_options(prefs: DockPrefs) -> DockOptions {
     use lawn_dock::preferences::{Direction as PDirection, Style};
     DockOptions {
@@ -188,7 +217,7 @@ struct NativeDock {
     cycle: BTreeMap<String, TaskId>,
     tasks: TaskSnapshot,
     session: Option<Rc<DockSession>>,
-    gate: Option<PresentationGate>,
+    gate: Option<PresentationGate<HitTree>>,
     menu: Option<Menu>,
     menu_press: Option<(u64, Choice)>,
     pressed: Option<(String, MouseButton)>,
@@ -381,10 +410,20 @@ impl NativeDock {
         cx.notify();
     }
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
-        if let Some(gate) = &self.gate {
-            gate.invalidate();
+        let model_changed = match &update {
+            Update::Catalog(current) => current != &self.catalog,
+            Update::Pins(current) => current != &self.pins,
+            Update::Trash(full) => *full != self.trash_full,
+            Update::Preferences(prefs) => prefs != &self.prefs,
+            // Error paint changes the tooltip, not its actionable identity.
+            Update::Error(_) => false,
+        };
+        if model_changed {
+            if let Some(gate) = &self.gate {
+                gate.invalidate();
+            }
+            self.menu_press = None;
         }
-        self.menu_press = None;
         match update {
             Update::Catalog(c) => {
                 self.catalog = c;
@@ -1328,9 +1367,29 @@ impl Render for NativeDock {
                 }
             }
         }
-        // Stage this exact hit tree; only the successful native frame can admit actions.
+        // Stage exact actionable layout, not merely the bounding input band.
+        // A pressed/hover tint or icon-only paint cannot redirect an action;
+        // any slot/order/menu/action change needs its own successful frame.
+        let menu_hit = menu.and_then(|(r, arrow)| {
+            self.menu
+                .as_ref()
+                .map(|m| (m.token, r, arrow, rows.clone()))
+        });
+        let hit_tree = HitTree::new(
+            options.direction,
+            &frame,
+            allowed(self.tasks.admission),
+            menu_hit,
+        );
         if let Some(gate) = &self.gate {
-            gate.stage(w, input.iter().map(|r| r.bounds()).collect());
+            let bounds = input.iter().map(|r| r.bounds()).collect();
+            if menu.is_some() {
+                // The actual row scroll position is owned by GPUI. Do not
+                // reuse admission across a potentially different scroll paint.
+                gate.stage(w, bounds);
+            } else {
+                gate.stage_with_semantics(w, bounds, hit_tree);
+            }
         }
         let material =
             lawn_dock::material::glass(Theme::current(cx).dark_mode, self.prefs.glass_tint);
@@ -1488,8 +1547,10 @@ impl Render for NativeDock {
                         .items
                         .iter()
                         .find(|i| {
-                            i.slot
-                                .contains(event.position.x.as_f32(), event.position.y.as_f32())
+                            i.interactive
+                                && i.opacity > 0.
+                                && i.slot
+                                    .contains(event.position.x.as_f32(), event.position.y.as_f32())
                         })
                         .map(|i| i.key.clone());
                     if let Some(target) = target
@@ -1557,6 +1618,59 @@ impl Render for DockTooltip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn visual_only_paint_is_not_a_new_actionable_hit_tree() {
+        use crate::dock_view::{VisualFrame, VisualItem};
+        let r = Rect::new(1., 2., 70., 70.);
+        let mut frame = VisualFrame {
+            items: vec![VisualItem {
+                key: "first".into(),
+                label: "First".into(),
+                artwork: Artwork::Missing,
+                icon: r,
+                slot: r,
+                dot: None,
+                opacity: 1.,
+                raster_logical: 54,
+                dimmed: false,
+                interactive: true,
+            }],
+            ..Default::default()
+        };
+        let original = HitTree::new(Direction::Bottom, &frame, true, None);
+        frame.items[0].dimmed = true;
+        frame.items[0].icon = Rect::new(3., 4., 60., 60.);
+        assert_eq!(
+            original,
+            HitTree::new(Direction::Bottom, &frame, true, None)
+        );
+        frame.items[0].slot.x += 1.;
+        assert_ne!(
+            original,
+            HitTree::new(Direction::Bottom, &frame, true, None)
+        );
+        frame.items[0].slot = r;
+        assert_ne!(
+            original,
+            HitTree::new(Direction::Bottom, &frame, false, None)
+        );
+        let open = Some((
+            1,
+            r,
+            0.,
+            vec![MenuRow::item("row", "Open", Choice::TrashOpen)],
+        ));
+        let confirm = Some((
+            1,
+            r,
+            0.,
+            vec![MenuRow::item("row", "Confirm", Choice::TrashConfirm)],
+        ));
+        assert_ne!(
+            HitTree::new(Direction::Bottom, &frame, true, open),
+            HitTree::new(Direction::Bottom, &frame, true, confirm)
+        );
+    }
     #[test]
     fn menu_requires_same_semantic_press_and_consumes_once() {
         let mut press = Some((1, Choice::TrashOpen));

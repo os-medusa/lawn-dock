@@ -24,7 +24,10 @@ original behavior is pinned to
   manufacture many serials from one physical press.
 - Input region and actionable hit tree are gated on successful matching role,
   extent and presentation generation. A failed rendered frame cannot expose
-  a new invisible destructive action; secure withdrawal clears input.
+  a new invisible destructive action; secure withdrawal clears input. The
+  exact typed strip layout may retain an already-presented admission during
+  decorative-only repaint; every visible scrollable menu paint conservatively
+  requires a fresh successful frame because GPUI owns the row scroll offset.
 - Private cutefish-surface-blur-v1 carries exact Toolkit glass material on
   the same layer, with bounded off-edge geometry for source Docked shape.
   Ordinary unsupported compositor receives an opaque fallback, not simulated
