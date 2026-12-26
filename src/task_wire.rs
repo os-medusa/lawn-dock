@@ -76,6 +76,9 @@ use task_protocol::{lawn_toplevel_task_manager_v1 as manager, lawn_toplevel_task
 mod backdrop_wire;
 use backdrop_wire::{BackdropEdge, GlassEffects};
 
+#[path = "dock_preview_wire.rs"]
+mod dock_preview_wire;
+
 const MAX_WINDOWS: usize = 2048;
 const MAX_TEXT: usize = 4096;
 const MAX_PENDING: usize = 16;
@@ -99,6 +102,7 @@ struct TaskState {
     output: String,
 }
 struct Entry {
+    application: AppMetadata,
     handle: ForeignHandle,
     extension: Option<Task>,
     draft_meta: Metadata,
@@ -111,6 +115,7 @@ impl Entry {
     fn new(handle: ForeignHandle) -> Self {
         Self {
             handle,
+            application: Default::default(),
             extension: None,
             draft_meta: Metadata::default(),
             metadata: None,
@@ -125,6 +130,7 @@ impl Entry {
         let has = |bit| state.flags & bit != 0;
         Some(TaskWindow {
             id,
+            application: self.application.clone(),
             identifier: meta.identifier.clone()?,
             app_id: meta.app_id.clone()?,
             title: meta.title.clone()?,
@@ -165,6 +171,7 @@ enum SyncKind {
     Initial(u64),
 }
 struct WireState {
+    previews: dock_preview_wire::PreviewState,
     session: u64,
     epoch: u64,
     epoch_started: Instant,
@@ -173,6 +180,8 @@ struct WireState {
     last_press_at: Option<Instant>,
     registry_done: bool,
     manager_names: BTreeSet<u32>,
+    edge_capable_names: BTreeSet<u32>,
+    edge_sent: Option<(WlSurface, u32, u32, u32, u32)>,
     list_names: BTreeSet<u32>,
     blur_names: BTreeSet<u32>,
     manager: Option<BoundManager>,
@@ -193,6 +202,7 @@ struct WireState {
 impl WireState {
     fn new(session: u64) -> Self {
         Self {
+            previews: Default::default(),
             session,
             epoch: 1,
             epoch_started: Instant::now(),
@@ -201,6 +211,8 @@ impl WireState {
             last_press_at: None,
             registry_done: false,
             manager_names: BTreeSet::new(),
+            edge_capable_names: BTreeSet::new(),
+            edge_sent: None,
             list_names: BTreeSet::new(),
             blur_names: BTreeSet::new(),
             manager: None,
@@ -261,6 +273,7 @@ impl WireState {
         }
     }
     fn clear_entries(&mut self) {
+        self.previews.clear();
         for (_, entry) in std::mem::take(&mut self.entries) {
             entry.destroy();
         }
@@ -279,12 +292,14 @@ impl WireState {
         }
     }
     fn bump_epoch(&mut self) {
+        self.edge_sent = None;
         self.epoch = self.epoch.saturating_add(1);
         self.epoch_started = Instant::now();
         self.glass.clear_all();
         self.stop_list();
     }
     fn fail_epoch(&mut self) {
+        self.edge_sent = None;
         self.blocked_epoch = Some(self.epoch);
         self.glass.clear_all();
         self.stop_list();
@@ -296,6 +311,7 @@ impl WireState {
         }
     }
     fn remove_entry(&mut self, id: TaskId) {
+        self.previews.remove(id);
         if let Some(entry) = self.entries.remove(&id) {
             entry.destroy();
             self.pending.retain(|_, (pending, _)| *pending != id);
@@ -331,6 +347,7 @@ impl WireState {
         connection: &Connection,
         qh: &QueueHandle<Self>,
     ) {
+        self.previews.reconcile(registry, qh);
         let unique =
             |names: &BTreeSet<u32>| (names.len() == 1).then(|| *names.first().expect("one global"));
         let name = unique(&self.manager_names);
@@ -345,7 +362,16 @@ impl WireState {
             if let Some(name) = name {
                 self.manager = Some(BoundManager {
                     name,
-                    proxy: registry.bind(name, 1, qh, ()),
+                    proxy: registry.bind(
+                        name,
+                        if self.edge_capable_names.contains(&name) {
+                            2
+                        } else {
+                            1
+                        },
+                        qh,
+                        (),
+                    ),
                     admitted: None,
                 });
             }
@@ -412,9 +438,14 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WireState {
             } if version >= 1 => {
                 if interface == Manager::interface().name {
                     s.manager_names.insert(name);
+                    if version >= 2 {
+                        s.edge_capable_names.insert(name);
+                    }
                     s.ever_private = true;
                 } else if interface == ForeignList::interface().name {
                     s.list_names.insert(name);
+                } else if interface == dock_preview_wire::PreviewManager::interface().name {
+                    s.previews.names.insert(name);
                 } else if interface == Blur::interface().name {
                     s.blur_names.insert(name);
                 }
@@ -422,8 +453,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WireState {
             }
             wl_registry::Event::GlobalRemove { name } => {
                 s.manager_names.remove(&name);
+                s.edge_capable_names.remove(&name);
                 s.list_names.remove(&name);
                 s.blur_names.remove(&name);
+                s.previews.names.remove(&name);
                 s.dirty = true;
             }
             _ => {}
@@ -642,6 +675,29 @@ impl Dispatch<Task, ()> for WireState {
             return;
         }
         match event {
+            task::Event::Application {
+                owner_hi,
+                owner_lo,
+                badge,
+                revision,
+                has_menu,
+                rows,
+            } => {
+                let Some(info) =
+                    AppMetadata::decode(owner_hi, owner_lo, badge, revision, has_menu, &rows)
+                else {
+                    s.fail_epoch();
+                    return;
+                };
+                let e = s.entries.get_mut(&id).expect("live task");
+                if e.application != info {
+                    e.application = info;
+                    if e.state.is_some() && e.metadata.is_some() {
+                        e.published_at = Some(Instant::now());
+                    }
+                    s.dirty = true;
+                }
+            }
             task::Event::State {
                 flags,
                 desk,
@@ -759,6 +815,16 @@ impl DockWire {
         serial: u32,
         pressed: Instant,
     ) -> Option<u32> {
+        self.request_action_with_members(id, action, serial, pressed, &[])
+    }
+    fn request_action_with_members(
+        &mut self,
+        id: TaskId,
+        action: Action,
+        serial: u32,
+        pressed: Instant,
+        members: &[TaskId],
+    ) -> Option<u32> {
         let s = &mut self.state;
         if s.last_press_at.is_some_and(|last| pressed <= last) {
             return None;
@@ -781,11 +847,47 @@ impl DockWire {
         }
         let snapshot = e.snapshot(id)?;
         let ext = e.extension.as_ref()?;
+        let mut group_ids = Vec::new();
+        if action == Action::CloseGroup {
+            if !(2..=64).contains(&members.len())
+                || !members.contains(&id)
+                || snapshot.application.owner == 0
+            {
+                return None;
+            }
+            let mut seen = BTreeSet::new();
+            for member in members {
+                if !seen.insert(*member) {
+                    return None;
+                }
+                let entry = s.entries.get(member)?;
+                let window = entry.snapshot(*member)?;
+                if !window.closeable
+                    || window.application.owner != snapshot.application.owner
+                    || window.app_id != snapshot.app_id
+                    || entry.published_at.is_none_or(|at| at > pressed)
+                {
+                    return None;
+                }
+                group_ids.extend(entry.extension.as_ref()?.id().protocol_id().to_le_bytes());
+            }
+        }
         let allowed = match action {
             Action::Activate => true,
             Action::Minimize => !snapshot.minimized,
             Action::Restore => snapshot.minimized,
             Action::Close => snapshot.closeable,
+            Action::CloseGroup => ext.version() >= 2,
+            Action::PrepareMenu => ext.version() >= 2 && snapshot.application.has_menu,
+            Action::AppMenu { revision, item } => {
+                ext.version() >= 2
+                    && snapshot.application.revision == revision
+                    && snapshot
+                        .application
+                        .rows
+                        .iter()
+                        .any(|r| r.id == item && r.enabled && !r.separator && !r.submenu)
+            }
         };
         if !allowed {
             return None;
@@ -797,6 +899,9 @@ impl DockWire {
             Action::Minimize => ext.minimize(serial, cookie),
             Action::Restore => ext.restore(serial, cookie),
             Action::Close => ext.close(serial, cookie),
+            Action::CloseGroup => ext.close_group(serial, cookie, group_ids),
+            Action::PrepareMenu => ext.prepare_menu(serial, cookie),
+            Action::AppMenu { revision, item } => ext.activate_menu(serial, cookie, revision, item),
         }
         s.pending.insert(cookie, (id, action));
         self.flush().then_some(cookie)
@@ -950,6 +1055,15 @@ mod native {
             id: TaskId,
             action: Action,
         ) -> Option<u32> {
+            self.request_with_members(window, id, action, &[])
+        }
+        pub fn request_with_members(
+            &self,
+            window: &(impl HasWindowHandle + HasDisplayHandle + ?Sized),
+            id: TaskId,
+            action: Action,
+            members: &[TaskId],
+        ) -> Option<u32> {
             if !self.is_alive() {
                 return None;
             }
@@ -968,7 +1082,114 @@ mod native {
                 return None;
             }
             let press = supplied.take_pointer_press()?;
-            wire.request_action(id, action, press.serial(), press.received_at())
+            if members.is_empty() {
+                wire.request_action(id, action, press.serial(), press.received_at())
+            } else {
+                wire.request_action_with_members(
+                    id,
+                    action,
+                    press.serial(),
+                    press.received_at(),
+                    members,
+                )
+            }
+        }
+        /// Delegate to the WM on this configured, presented Dock layer. No
+        /// new connection, pointer tracking or client-derived window overlap.
+        pub fn set_edge_policy(
+            &self,
+            window: &(impl HasWindowHandle + HasDisplayHandle + ?Sized),
+            mode: crate::preferences::Visibility,
+            thickness: i32,
+            reach: i32,
+            hold: bool,
+        ) -> bool {
+            if !self.is_alive() || !(1..=4096).contains(&thickness) || !(0..=4096).contains(&reach)
+            {
+                return false;
+            }
+            let Some(supplied) = native_wayland_window(window) else {
+                return false;
+            };
+            let (Some(root), Some(actual)) = (
+                self.native.configured_layer_surface(),
+                supplied.configured_layer_surface(),
+            ) else {
+                return false;
+            };
+            if root.surface != actual.surface || root.role != actual.role {
+                return false;
+            }
+            let Some(output) = supplied.presented_layer().and_then(|l| l.output_name) else {
+                return false;
+            };
+            let Ok(mut slot) = self.wire.try_borrow_mut() else {
+                return false;
+            };
+            let Some(wire) = slot.as_mut() else {
+                return false;
+            };
+            if !wire.state.active_scope() || wire.state.layer_output.as_ref() != Some(&output) {
+                return false;
+            }
+            let Some(manager) = wire
+                .state
+                .manager
+                .as_ref()
+                .filter(|m| m.proxy.version() >= 2)
+            else {
+                return false;
+            };
+            let mode = match mode {
+                crate::preferences::Visibility::AlwaysShow => 0,
+                crate::preferences::Visibility::AlwaysHide => 1,
+                crate::preferences::Visibility::IntellHide => 2,
+            };
+            let key = (
+                actual.surface,
+                mode,
+                thickness as u32,
+                reach as u32,
+                u32::from(hold),
+            );
+            if wire.state.edge_sent.as_ref() == Some(&key) {
+                return true;
+            }
+            manager
+                .proxy
+                .set_edge_policy(&key.0, key.1, key.2, key.3, key.4);
+            wire.state.edge_sent = Some(key);
+            wire.flush()
+        }
+        pub fn preview_output_name(&self) -> Option<String> {
+            self.native.presented_layer()?.output_name
+        }
+        pub fn minimized_previews(
+            &self,
+            window: &(impl HasWindowHandle + HasDisplayHandle + ?Sized),
+            requested: &[TaskId],
+        ) -> BTreeMap<TaskId, std::sync::Arc<TaskPreview>> {
+            let empty = BTreeMap::new();
+            let Some(mut slot) = self.wire.try_borrow_mut().ok() else {
+                return empty;
+            };
+            let Some(wire) = slot.as_mut() else {
+                return empty;
+            };
+            let pair = native_wayland_window(window)
+                .and_then(|w| w.configured_layer_surface())
+                .zip(self.native.configured_layer_surface());
+            if self.active.get()
+                && let Some((a, b)) = pair
+                && a.surface == b.surface
+                && a.role == b.role
+                && let Some(output) = self.preview_output_name()
+            {
+                return wire.minimized_previews(&a.surface, &output, requested);
+            }
+            wire.state.previews.clear();
+            let _ = wire.flush();
+            empty
         }
         pub fn set_backdrop(
             &self,

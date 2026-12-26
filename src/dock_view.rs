@@ -334,10 +334,74 @@ fn source_dot_mask(dot: Rect, scale: f64, color: Color, placement: DotPlacement)
 }
 #[derive(Default)]
 pub struct ArtworkCache {
+    #[cfg(feature = "native-tasks")]
+    thumbnails: BTreeMap<
+        String,
+        (
+            std::sync::Arc<lawn_dock::compositor_tasks::TaskPreview>,
+            ImageView,
+        ),
+    >,
     embedded: BTreeMap<(u8, u32, bool), ImageView>,
     running_dots: BTreeMap<DotKey, ImageView>,
 }
 impl ArtworkCache {
+    #[cfg(feature = "native-tasks")]
+    pub fn set_previews(
+        &mut self,
+        images: BTreeMap<String, std::sync::Arc<lawn_dock::compositor_tasks::TaskPreview>>,
+    ) {
+        self.thumbnails.retain(|key, _| images.contains_key(key));
+        for (key, data) in images {
+            if self
+                .thumbnails
+                .get(&key)
+                .is_some_and(|(d, _)| std::sync::Arc::ptr_eq(d, &data))
+            {
+                continue;
+            }
+            let view = ImageView::new("");
+            view.set_pixels(
+                data.width,
+                data.height,
+                &data.argb,
+                data.width as usize * 4,
+                true,
+                1.,
+            );
+            self.thumbnails.insert(key, (data, view));
+        }
+    }
+    #[cfg(feature = "native-tasks")]
+    fn preview(&mut self, i: &VisualItem, w: &Window, cx: &App) -> Option<Div> {
+        let (data, view) = self.thumbnails.get(&i.key)?;
+        let (iw, ih) = (data.width as f32, data.height as f32);
+        let r = i.icon;
+        let fit = (r.w / iw).min(r.h / ih);
+        let x = ((r.w - iw * fit) / 2.).floor().max(0.);
+        let y = ((r.h - ih * fit) / 2.).floor().max(0.);
+        let fw = ((r.w + iw * fit) / 2.).ceil().min(r.w) - x;
+        let fh = ((r.h + ih * fit) / 2.).ceil().min(r.h) - y;
+        let thumb = absolute(Rect::new(x, y, fw, fh))
+            .rounded(px((r.w * 2. / 54.).max(2.)))
+            .overflow_hidden()
+            .child(view.element(format!("minimized-preview-{}", i.key)));
+        let side = (r.w * 0.42).round();
+        let badge = absolute(Rect::new(r.w - side, r.h - side, side, side)).child(self.art(
+            &i.artwork,
+            &i.key,
+            side.max(1.) as i32,
+            false,
+            w,
+            cx,
+        ));
+        Some(
+            absolute(r)
+                .opacity(if i.dimmed { 0.65 } else { 1. })
+                .child(thumb)
+                .child(badge),
+        )
+    }
     fn dot(&mut self, dot: Rect, color: Color, scale: f64) -> Option<(Rect, ImageView)> {
         let p = dot_placement(dot, scale, color)?;
         if let Some(view) = self.running_dots.get(&p.key) {
@@ -504,6 +568,11 @@ pub fn render_strip(
     }
     for item in &frame.items {
         if item.icon.valid() && item.opacity > 0. {
+            #[cfg(feature = "native-tasks")]
+            if let Some(preview) = assets.preview(item, window, cx) {
+                root = root.child(preview);
+                continue;
+            }
             root = root.child(
                 absolute(artwork_paint_rect(item, f64::from(window.scale_factor())))
                     .opacity(item.opacity.clamp(0., 1.))

@@ -68,14 +68,11 @@ impl Services {
                         if let Some(reg) = reg.upgrade() {
                             let catalog = Catalog::from_registry(&reg);
                             if !seeded.replace(true) {
-                                let defaults =
-                                    preferences::source_pins(&preferences::shell_config())
-                                        .into_iter()
-                                        .filter(|id| {
-                                            catalog.get(id).is_some()
-                                                || lawn_dock::is_package_pin(id)
-                                                    && std::path::Path::new(id).is_file()
-                                        });
+                                let defaults = preferences::default_pins().filter(|id| {
+                                    catalog.get(id).is_some()
+                                        || lawn_dock::is_package_pin(id)
+                                            && std::path::Path::new(id).is_file()
+                                });
                                 match Pins::seed_if_absent(&path, defaults) {
                                     Ok(pins) => report(&out, Update::Pins(pins)),
                                     Err(err) => {
@@ -87,12 +84,20 @@ impl Services {
                         }
                     }
                 });
-                let load_pins = {
+                let load_settings = {
                     let out = out.clone();
                     let path = path.clone();
-                    move || match Pins::load(&path) {
-                        Ok(pins) => report(&out, Update::Pins(pins)),
-                        Err(err) => report(&out, Update::Error(format!("Pins: {err}"))),
+                    move || {
+                        match Pins::load(&path) {
+                            Ok(pins) => report(&out, Update::Pins(pins)),
+                            Err(err) => report(&out, Update::Error(format!("Pins: {err}"))),
+                        }
+                        match DockPrefs::load(&path) {
+                            Ok(prefs) => report(&out, Update::Preferences(prefs)),
+                            Err(err) => {
+                                report(&out, Update::Error(format!("Dock preferences: {err}")))
+                            }
+                        }
                     }
                 };
                 let setup = path
@@ -100,7 +105,7 @@ impl Services {
                     .ok_or(std::io::ErrorKind::InvalidInput.into())
                     .and_then(std::fs::create_dir_all);
                 let _watch =
-                    match setup.and_then(|()| FileWatch::file(&ev, &path, load_pins.clone())) {
+                    match setup.and_then(|()| FileWatch::file(&ev, &path, load_settings.clone())) {
                         Ok(watch) => Some(watch),
                         Err(err) => {
                             report(&out, Update::Error(format!("Pin file watch: {err}")));
@@ -108,15 +113,7 @@ impl Services {
                         }
                     };
                 // Watch installed before reading the initial value, so no update is lost.
-                load_pins();
-                let shell_path = preferences::shell_config();
-                let load_prefs = {
-                    let out = out.clone();
-                    let shell_path = shell_path.clone();
-                    move || report(&out, Update::Preferences(DockPrefs::read(&shell_path)))
-                };
-                let _prefs_watch = FileWatch::file(&ev, &shell_path, load_prefs.clone()).ok();
-                load_prefs();
+                load_settings();
                 let monitor = TrashMonitor::new(&ev);
                 let _trash = monitor.empty_changed.connect({
                     let monitor = Rc::downgrade(&monitor);

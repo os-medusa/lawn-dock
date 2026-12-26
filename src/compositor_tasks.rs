@@ -2,8 +2,18 @@
 //! Task identities and state come only from the compositor's actual supervised
 //! Dock capability on GPUI's existing connection. No process-list fallback.
 use std::fmt;
+#[path = "task_application.rs"]
+mod application;
+pub use application::{AppMenuRow, AppMetadata};
 
 pub use lawn_toolkit::ui::glass_material::GlassMaterial;
+
+/// Pixels for one revocable minimized slot, never a persistent thumbnail cache.
+pub struct TaskPreview {
+    pub width: u32,
+    pub height: u32,
+    pub argb: Vec<u32>,
+}
 
 /// An opaque identity for one live protocol task, never a compositor object ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -21,6 +31,7 @@ impl fmt::Display for TaskId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskWindow {
     pub id: TaskId,
+    pub application: AppMetadata,
     pub identifier: String,
     pub app_id: String,
     pub title: String,
@@ -41,6 +52,9 @@ pub enum Action {
     Minimize,
     Restore,
     Close,
+    CloseGroup,
+    PrepareMenu,
+    AppMenu { revision: u32, item: i32 },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActionOutcome {

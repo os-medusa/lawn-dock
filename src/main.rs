@@ -9,6 +9,8 @@ mod dock_menu;
 #[cfg(feature = "native-tasks")]
 mod dock_view;
 #[cfg(feature = "native-tasks")]
+mod launcher_dispatch;
+#[cfg(feature = "native-tasks")]
 mod launchpad;
 #[cfg(feature = "native-tasks")]
 mod native_dock;

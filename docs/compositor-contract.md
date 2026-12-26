@@ -14,6 +14,15 @@ original behavior is pinned to
 - Real wlr layer shell: bottom/left/right anchored, keyboard interactivity
   none. Logical configured extent drives the source-derived geometry. The
   resting exclusive zone is independent of magnification and menus.
+- Cutefish creates one DockWindow and places it on the primary logical
+  output, **not** one per monitor. Lawn keeps one process/connection and at
+  most one Dock layer. A null output asks Lawn Compositor to pick the primary
+  for its supervised Dock; on another compositor placement is its policy.
+  If the primary changes, the old role closes and releases its input/zone
+  before a new role maps. With no displays the process waits for a real
+  display event. Bottom/left/right changes recreate the role the same way.
+  The configured logical extent and per-window fractional scale drive the
+  rendered geometry. No global pointer coordinates or screen polling.
 - The supervised Dock binds lawn-toplevel-task-v1 on the existing GPUI Wayland
   connection. The compositor owns admission, epoch, state and opaque task
   identities. Metadata waits for initial list/task done; unavailable/secure
@@ -40,21 +49,36 @@ original behavior is pinned to
 
 ## Required future compositor work
 
-The current client cannot invent compositor-owned collision/fullscreen,
-per-output workarea or edge-reveal authority. Until a real scoped contract is
-available, AlwaysHide and intelligent hide use visible resting reservation;
-changing edge requires restart. Multi-output lifecycle/reveal must handle
-monitor removal and fractional logical geometry without duplicate struts.
+The optional v2 task manager accepts `set_edge_policy` on the supervised
+Dock's own mapped top layer and compositor-assigned output. The WM uses
+the same edge strip (5 logical pixels), delay and slide (200 ms), fullscreen
+pointer constraints and maximized-window policy as its internal Dock. There
+is no global pointer feed or second seat. AlwaysHide reserves zero;
+intelligent hide yields the unmagnified reservation on maximized/fullscreen
+outputs, and a temporary reveal never changes that reservation. A secure
+withdrawal, unmap or replacement releases the capability. On older servers
+auto modes stay visible and reserve zero; AlwaysShow keeps its ordinary
+layer-shell reservation.
 
-Native minimized task previews/genie animation need explicit compositor
-capture/target ownership, never screen scraping. Original app-provided DockMenu
+Minimized slots request optional single-window thumbnails through
+`lawn_dock_preview_manager_v1`, never an output-capture manager. A slot
+uses its application icon if the compositor cannot prove the window cache
+is an isolated, current SDR repaint, including missing readback on the
+active backend. No live capture, screen crop or Genie animation is needed.
+Each current minimized window gets its own restore target on the Dock's
+output. A hidden, other-workspace, vanished or revoked window cannot keep
+an image. The compositor withdraws imagery when it hides the Dock itself.
+
+Original app-provided DockMenu
 and badges need actual scoped app-to-Dock state/events. A group-close operation
 would need a server-validated group intent consuming a single real press;
-per-window actions remain available. External desktop file drops/tear-off and
-source tooltip placement need actual extension support, not guessed global
-coordinates. Source opaque backdrop policy for maximized/fullscreen and
-desktop appearance needs a real output-scoped feed. The native client does not
-patch the compositor, Toolkit, or Framework.
+per-window actions remain available. The Dock handles real inbound URI-list offers, registry-backed desktop
+pins, MIME-checked file-to-app drops and a FileManager trash request. Internal
+pin tear-off works only while a real implicit pointer grab supplies motion
+and release. Passive labels are native parent-anchored, non-grabbing popups.
+See [scope and remaining gaps](dock-interaction.md); none requires guessed
+global coordinates. Source opaque backdrop policy for maximized/fullscreen and
+desktop appearance needs a real output-scoped feed.
 
 See protocol source at the pinned compositor revision and the in-repository
 XML for the task-management wire contract.

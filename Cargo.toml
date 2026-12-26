@@ -10,12 +10,15 @@ description = "Standalone application dock for Lawn"
 default = ["gui", "native-tasks"]
 gui = ["dep:gpui", "dep:gpui_platform", "files", "lawn-toolkit/gpui-fast"]
 files = ["dep:lawn-files"]
-compositor-protocols = ["dep:wayland-client", "dep:wayland-backend", "dep:wayland-scanner", "dep:wayland-protocols", "dep:bitflags"]
-native-tasks = ["gui", "compositor-protocols", "dep:gpui_platform_linux", "dep:raw-window-handle"]
+compositor-protocols = ["dep:wayland-client", "dep:wayland-backend", "dep:wayland-scanner", "dep:wayland-protocols", "dep:bitflags", "dep:rustix"]
+native-tasks = ["dep:lawn-launcher-selection", "gui", "compositor-protocols", "dep:gpui_platform_linux", "dep:raw-window-handle"]
 popup-test-support = ["native-tasks", "gpui/test-support"]
 visual-capture = ["gui", "gpui/test-support", "gpui_platform/headless-renderer", "gpui_platform/text-system", "dep:image"]
 
 [dependencies]
+toml_edit = "=0.25.22"
+lawn-launcher-selection = { git = "https://github.com/os-medusa/lawn-launcher", rev = "f995796cc854313271f74624aa1cb93cc513f188", features = ["bus"], optional = true }
+rustix = { version = "=1.1.7", features = ["fs"], optional = true }
 gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false, optional = true }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.24", default-features = false, features = ["wayland"], optional = true }
 

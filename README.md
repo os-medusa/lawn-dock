@@ -25,8 +25,10 @@ processes to guess running applications.
   deferred layer backed by gpui-base; it keeps its measured origin, original
   menu shape/dismissal and captured parent admission. Native task menus keep
   their inline layer, frame gate, semantic action token and real input serial.
-- Existing Launchpad service, or an ordinary catalog-backed fallback with
-  native search and real pin interactions. Trash uses actual service or URI
+- Independent Lawn Classic/FullScreen providers selected in Lawn Settings → Dock & Desktop.
+  An ordinary catalog-backed fallback is used only when no preference was set
+  and the default Classic provider is verifiably not installed. An explicit
+  selection or a transport failure is never replaced by a different launcher. Trash uses actual service or URI
   handler, with explicit permanent deletion confirmation.
 - Event-driven state and animation only while moving.
 
@@ -91,3 +93,27 @@ transport by this migration. Native Scroller phase behavior is not qualified
 here. A generic Popup/PopoverState/focus trap
 would introduce different focus and positioning semantics, and a
 beyond-window layer is not the compositor-admitted Dock task surface.
+
+### Dock preferences
+
+The Dock owns `$XDG_CONFIG_HOME/medusium/ru.medusium.lawn.Dock.toml`
+(default `~/.config/medusium/ru.medusium.lawn.Dock.toml`). It no longer reads
+`cutefish/shell.conf`. CLI and pointer pin edits update only `pinned` under one
+lock, then atomically replace the file; other keys and comments are preserved.
+On first start the former Lawn-only `lawn-dock/pins` list, including an empty
+one, takes precedence over default installed apps. An explicit empty
+`pinned = []` is never reseeded.
+
+```toml
+pinned = ["org.gnome.Nautilus.desktop", "org.mozilla.firefox.desktop"]
+
+[dock]
+direction = "bottom"       # bottom, left, right
+style = "floating"         # floating, docked
+visibility = "always-show" # always-show, always-hide, intellihide
+icon_size = 54
+magnified_icon_size = 0
+edge_margins = 10
+glass_tint = 0.5
+minimized_area = true
+```

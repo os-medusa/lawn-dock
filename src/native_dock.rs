@@ -9,11 +9,9 @@ use crate::{
     services::{Services, Update},
 };
 use gpui::{
-    App, AppContext, Bounds, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Subscription, Task, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div,
-    layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
-    px, size,
+    App, AppContext, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, layer_shell::Anchor, px,
+    size,
 };
 use lawn_dock::{
     APP_ID, Catalog, Pins,
@@ -31,11 +29,9 @@ use lawn_toolkit::{
         i18n::tr,
     },
     ui::{
-        appearance::AppearanceWatcher,
         bubble_shape::{BubbleShape, Edge},
         icon::reload_theme_icons,
         theme::Theme,
-        tooltip::TooltipContent,
     },
 };
 use std::{
@@ -45,6 +41,10 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+#[path = "dock_drop.rs"]
+mod dock_drop;
+#[path = "dock_tip.rs"]
+mod dock_tip;
 const MENU_GAP: f32 = 6.;
 const MAX_VISIBLE_ROWS: usize = 512;
 #[derive(Clone, Debug)]
@@ -59,6 +59,8 @@ struct Group {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Choice {
     Task(TaskId, Action),
+    CloseGroup(Vec<TaskId>),
+    AppPage(TaskId, u32, i32),
     Open(String),
     Pin(String, bool),
     TrashOpen,
@@ -68,6 +70,7 @@ enum Choice {
 }
 #[derive(Clone, Debug)]
 struct Menu {
+    app_page: Option<(TaskId, u32, i32)>,
     key: String,
     epoch: u64,
     token: u64,
@@ -115,7 +118,11 @@ fn dock_options(prefs: DockPrefs) -> DockOptions {
             Style::Floating => presentation::DockStyle::Floating,
             Style::Docked => presentation::DockStyle::Docked,
         },
-        visibility: presentation::Visibility::AlwaysShow,
+        visibility: match prefs.visibility {
+            preferences::Visibility::AlwaysShow => presentation::Visibility::AlwaysShow,
+            preferences::Visibility::AlwaysHide => presentation::Visibility::AlwaysHide,
+            preferences::Visibility::IntellHide => presentation::Visibility::IntellHide,
+        },
         icon_size: prefs.icon_size,
         edge_margins: prefs.edge_margins,
         magnified_icon_size: prefs.magnified_icon_size,
@@ -141,71 +148,19 @@ fn cross_for(options: DockOptions, scale: f64) -> i32 {
 }
 fn reservation(options: DockOptions, metrics: DockMetrics) -> i32 {
     match options.reservation(metrics) {
-        Reservation::Fixed(n) | Reservation::Dynamic(n) => n,
+        Reservation::Fixed(n) => n,
+        // No unqualified yielding strut on a server without WM edge policy.
+        Reservation::Dynamic(_) => 0,
     }
 }
+mod output_owner;
+use output_owner::DockOutputOwner;
 pub fn run(pins: Pins, path: PathBuf) {
-    gpui_platform::application().run(move |cx: &mut App| {
-        lawn_toolkit::ui::init(cx);
-        cx.spawn(async move |cx| {
-            let result = async {
-                let bus = Connection::open(Bus::Session).await?;
-                AppearanceWatcher::new(&bus).await
-            }
-            .await;
-            if let Ok(watcher) = result {
-                cx.update(|cx| watcher.follow(cx)).await;
-            }
-        })
-        .detach();
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        let prefs = DockPrefs::read(&preferences::shell_config());
-        let options = dock_options(prefs);
-        let cross = cross_for(options, 1.);
-        let zone = reservation(options, DockMetrics::for_icon_size(options.icon_size));
-        let display = cx.primary_display();
-        let opts = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                display.as_ref().map(|d| d.id()),
-                requested(options, cross),
-                cx,
-            ))),
-            kind: WindowKind::LayerShell(LayerShellOptions {
-                namespace: APP_ID.into(),
-                layer: Layer::Top,
-                anchor: anchor(options.direction),
-                exclusive_zone: Some(px(zone as f32)),
-                keyboard_interactivity: KeyboardInteractivity::None,
-                ..Default::default()
-            }),
-            titlebar: None,
-            display_id: display.map(|d| d.id()),
-            window_background: WindowBackgroundAppearance::Transparent,
-            focus: false,
-            is_resizable: false,
-            is_minimizable: false,
-            app_id: Some(APP_ID.into()),
-            ..Default::default()
-        };
-        let task = cx.open_window(opts, move |window, cx| {
-            cx.new(|cx| NativeDock::new(window, cx, pins, path, prefs, cross, zone))
-        });
-        cx.spawn(async move |cx: &mut gpui::AsyncApp| {
-            if let Err(error) = task.await {
-                eprintln!("Cannot open native Dock: {error}");
-                cx.update(|cx| cx.quit());
-                std::process::exit(1);
-            }
-        })
-        .detach();
-    });
+    output_owner::run(pins, path)
 }
+
 struct NativeDock {
+    output_owner: Rc<DockOutputOwner>,
     pins: Pins,
     path: PathBuf,
     catalog: Catalog,
@@ -222,6 +177,8 @@ struct NativeDock {
     menu_press: Option<(u64, Choice)>,
     pressed: Option<(String, MouseButton)>,
     hovered: Option<String>,
+    tip_leave: Option<Task<()>>,
+    tip: dock_tip::PassiveTip,
     trash_full: bool,
     trash_busy: bool,
     error: Option<String>,
@@ -232,7 +189,9 @@ struct NativeDock {
     clock: Instant,
     drag_start: Option<(String, gpui::Point<gpui::Pixels>)>,
     drag_consumed: bool,
-    drag_preview: Option<(String, String)>,
+    tear_off_armed: bool,
+    drag_preview: Option<(String, Option<String>, bool)>,
+    drag_slots: Option<Rc<Vec<(String, Rect)>>>,
     pointer_inside: bool,
     _services: Services,
     _updates: Task<()>,
@@ -250,14 +209,15 @@ impl NativeDock {
         prefs: DockPrefs,
         cross: i32,
         zone: i32,
+        output_owner: Rc<DockOutputOwner>,
     ) -> Self {
         let services = Services::start(path.clone());
         let updates = services.updates.clone();
-        let update_task = cx.spawn(async move |weak, cx| {
+        let update_task = cx.spawn_in(window, async move |weak, cx| {
             while let Ok(update) = updates.recv().await {
                 if weak
-                    .update(cx, |s: &mut Self, cx| {
-                        s.apply(update, cx);
+                    .update_in(cx, |s: &mut Self, w, cx| {
+                        s.apply(update, w, cx);
                         cx.notify();
                     })
                     .is_err()
@@ -319,8 +279,14 @@ impl NativeDock {
             reload_theme_icons();
             cx.refresh_windows();
         });
-        let release = cx.on_release(|_, cx| crate::launchpad::dismiss(cx));
+        let tip = dock_tip::PassiveTip::default();
+        let tip_on_release = tip.clone();
+        let release = cx.on_release(move |_, cx| {
+            tip_on_release.hide(cx);
+            crate::launchpad::dismiss(cx);
+        });
         let mut result = Self {
+            output_owner,
             pins,
             path,
             catalog: Catalog::default(),
@@ -337,6 +303,8 @@ impl NativeDock {
             menu_press: None,
             pressed: None,
             hovered: None,
+            tip_leave: None,
+            tip,
             trash_full: false,
             trash_busy: false,
             error: None,
@@ -347,7 +315,9 @@ impl NativeDock {
             clock: Instant::now(),
             drag_start: None,
             drag_consumed: false,
+            tear_off_armed: false,
             drag_preview: None,
+            drag_slots: None,
             pointer_inside: false,
             _services: services,
             _updates: update_task,
@@ -363,6 +333,8 @@ impl NativeDock {
         let Some(session) = &self.session else { return };
         let next = session.snapshot();
         if next == self.tasks {
+            // Preview readiness is visual-only, not a new actionable hit tree.
+            cx.notify();
             return;
         }
         if let Some(gate) = &self.gate {
@@ -404,12 +376,19 @@ impl NativeDock {
         self.tasks = next;
         self.rebuild();
         if disconnected {
-            cx.quit();
+            // Losing the native role is not losing the socket. When the
+            // compositor sends layer.closed, GPUI removes this one window;
+            // let the owner wait for the next output on the original socket.
+            let role_gone = gpui_platform_linux::native_wayland_window(w)
+                .is_none_or(|native| !native.is_alive());
+            if !role_gone || self.output_owner.socket_failed() {
+                cx.quit();
+            }
             return;
         }
         cx.notify();
     }
-    fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
+    fn apply(&mut self, update: Update, w: &mut Window, cx: &mut Context<Self>) {
         let model_changed = match &update {
             Update::Catalog(current) => current != &self.catalog,
             Update::Pins(current) => current != &self.pins,
@@ -437,10 +416,16 @@ impl NativeDock {
                 crate::launchpad::sync(&self.catalog, &self.pins, cx);
             }
             Update::Trash(full) => self.trash_full = full,
-            Update::Preferences(mut prefs) => {
+            Update::Preferences(prefs) => {
                 if prefs.direction != self.prefs.direction {
-                    prefs.direction = self.prefs.direction;
-                    self.error = Some(tr("Dock position changes on next session"));
+                    // GPUI 0.1.24 has no dynamic layer anchor. Recreate the
+                    // permanent role instead of mutating only the painted edge.
+                    if let Some(g) = &self.gate {
+                        g.clear(w);
+                    }
+                    self.output_owner.retry.set(true);
+                    w.remove_window();
+                    return;
                 }
                 if prefs != self.prefs {
                     self.prefs = prefs;
@@ -523,21 +508,61 @@ impl NativeDock {
         }
         self.groups = groups;
     }
+    fn minimized_tasks(&self) -> impl Iterator<Item = &TaskWindow> + '_ {
+        let output = self.session.as_ref().and_then(|s| s.preview_output_name());
+        self.tasks.windows.iter().filter(move |t| {
+            self.prefs.minimized_area
+                && t.minimized
+                && !t.hidden
+                && !t.other_workspace
+                && output.as_ref() == Some(&t.output)
+        })
+    }
+    fn minimized_key(id: TaskId) -> String {
+        format!("@minimized/{id}")
+    }
+    fn minimized_items(&self) -> Vec<Item> {
+        self.minimized_tasks()
+            .take(MAX_VISIBLE_ROWS)
+            .map(|t| {
+                let art = self
+                    .groups
+                    .values()
+                    .find(|g| g.windows.iter().any(|w| w.id == t.id))
+                    .map(|g| g.artwork.clone())
+                    .unwrap_or(Artwork::Missing);
+                Item {
+                    key: Self::minimized_key(t.id),
+                    label: if t.title.is_empty() {
+                        t.app_id.clone()
+                    } else {
+                        t.title.clone()
+                    },
+                    artwork: art,
+                    running: false,
+                    pinned: false,
+                    interactive: true,
+                }
+            })
+            .collect()
+    }
     fn items(&self) -> Vec<Item> {
         let mut result = vec![dock_layout::apps_item()];
-        let mut order = self.pins.ids().to_vec();
-        if let Some((source, target)) = &self.drag_preview
-            && let (Some(from), Some(to)) = (
-                order.iter().position(|k| k == source),
-                order.iter().position(|k| k == target),
-            )
-        {
-            let id = order.remove(from);
-            order.insert(to, id);
+        let mut pins = self.pins.clone();
+        if let Some((source, target, after)) = &self.drag_preview {
+            pins.place(
+                std::slice::from_ref(source),
+                target.as_ref().map(|id| (id.as_str(), *after)),
+            );
         }
-        for id in order
+        for id in pins
+            .ids()
             .iter()
-            .chain(self.running_order.iter())
+            .chain(
+                self.running_order
+                    .iter()
+                    .filter(|id| !pins.ids().contains(id)),
+            )
             .take(MAX_VISIBLE_ROWS)
         {
             if let Some(g) = self.groups.get(id) {
@@ -545,7 +570,7 @@ impl NativeDock {
                     key: g.key.clone(),
                     label: g.label.clone(),
                     artwork: g.artwork.clone(),
-                    pinned: g.pinned,
+                    pinned: pins.ids().contains(id),
                     running: !g.windows.is_empty(),
                     interactive: allowed(self.tasks.admission),
                 });
@@ -557,26 +582,29 @@ impl NativeDock {
         self.menu_press = None;
         self.pressed = None;
         self.drag_start = None;
+        self.drag_slots = None;
+        self.tear_off_armed = false;
         self.drag_consumed = false;
         self.drag_preview = None;
     }
     fn finish_drag(&mut self, w: &Window, cx: &mut Context<Self>) -> bool {
         let consumed = std::mem::take(&mut self.drag_consumed);
         self.drag_start = None;
+        self.drag_slots = None;
+        self.tear_off_armed = false;
         let preview = self.drag_preview.take();
         if consumed {
             self.pressed = None;
             if self.interactive(w)
-                && let Some((source, target)) = preview
+                && let Some((source, target, after)) = preview
+                && (self.pins.ids().contains(&source) || self.catalog.get(&source).is_some())
             {
                 self.edit_pins(
                     |pins| {
-                        if let (Some(from), Some(to)) = (
-                            pins.ids().iter().position(|id| id == &source),
-                            pins.ids().iter().position(|id| id == &target),
-                        ) {
-                            pins.move_by(&source, to as isize - from as isize);
-                        }
+                        pins.place(
+                            std::slice::from_ref(&source),
+                            target.as_ref().map(|id| (id.as_str(), after)),
+                        );
                     },
                     cx,
                 );
@@ -595,7 +623,15 @@ impl NativeDock {
         }
         let Some(token) = self.token() else { return };
         self.menu_press = None;
+        if let Some(task) = self.groups.get(&key).and_then(app_menu_task) {
+            // This physical right-click opens the menu, not an activation of
+            // any item. A selection always needs a fresh matching press.
+            if let Some(session) = &self.session {
+                session.request(w, task.id, Action::PrepareMenu);
+            }
+        }
         self.menu = Some(Menu {
+            app_page: None,
             key,
             epoch: self.tasks.epoch,
             token,
@@ -621,6 +657,14 @@ impl NativeDock {
         }
         self.close_menu(cx);
         self.error = None;
+        let target = self
+            .minimized_tasks()
+            .find(|t| Self::minimized_key(t.id) == key)
+            .map(|t| t.id);
+        if let Some(id) = target {
+            self.task_action(id, Action::Activate, w, cx);
+            return;
+        }
         match key.as_str() {
             APPS_KEY => self.apps(w, cx),
             TRASH_KEY => self.open_trash(cx),
@@ -724,46 +768,47 @@ impl NativeDock {
         }
         let Some(token) = self.token() else { return };
         self.launchpad_pending = Some(token);
-        let guard = self.epoch_guard();
+        let epoch = self.epoch_guard();
+        let guard = crate::launcher_dispatch::begin(cx, epoch.clone());
         cx.spawn_in(w, async move |weak, cx| {
-            let bus = Connection::open(Bus::Session).await;
-            let result = if !guard() {
-                None
-            } else {
-                Some(match bus {
-                    Ok(bus) => {
-                        bus.proxy(
-                            "org.cutefish.Launchpad",
-                            "/Launchpad",
-                            "org.cutefish.Launchpad",
-                        )
-                        .call::<_, ()>("toggle", &())
-                        .await
-                    }
-                    Err(e) => Err(e),
-                })
-            };
+            use lawn_launcher_selection::{bus, read};
+            // User preference reads are bounded regular-file I/O, off the UI thread.
+            let selection = cx.background_executor().spawn(async { read() }).await;
+            let result: Result<bus::Dispatch, String> = async {
+                let selection = selection.map_err(|e| e.to_string())?;
+                if !guard() {
+                    return Err("session changed".into());
+                }
+                let conn = Connection::open(Bus::Session)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                bus::toggle(conn.native(), selection, || guard())
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+            .await;
             let _ = weak.update_in(cx, |s: &mut Self, w, cx| {
                 if s.launchpad_pending != Some(token) {
                     return;
                 }
                 s.launchpad_pending = None;
-                let Some(result) = result.filter(|_| guard() && s.live_allowed()) else {
+                if !guard() || !s.live_allowed() {
                     return;
-                };
-                if result.as_ref().is_err_and(|e| missing_service(&e.name)) {
+                }
+                if matches!(result, Ok(bus::Dispatch::UninstalledDefault)) {
                     crate::launchpad::open(
                         s.catalog.clone(),
                         s.pins.clone(),
                         s.path.clone(),
                         w,
-                        guard.clone(),
+                        epoch,
                         cx,
                     );
                 } else if result.is_ok() {
                     crate::launchpad::dismiss(cx);
                 } else {
-                    s.error = Some(tr("Application list unavailable"));
+                    eprintln!("lawn-dock: selected launcher: {}", result.unwrap_err());
+                    s.error = Some(tr("Selected application launcher unavailable"));
                 }
                 cx.notify();
             });
@@ -772,19 +817,10 @@ impl NativeDock {
     }
     fn hide_launchpad(&self, cx: &mut Context<Self>) {
         crate::launchpad::dismiss(cx);
-        let guard = self.epoch_guard();
+        let guard = crate::launcher_dispatch::begin(cx, self.epoch_guard());
         cx.spawn(async move |_, _| {
-            if let Ok(bus) = Connection::open(Bus::Session).await
-                && guard()
-            {
-                let _ = bus
-                    .proxy(
-                        "org.cutefish.Launchpad",
-                        "/Launchpad",
-                        "org.cutefish.Launchpad",
-                    )
-                    .call::<_, ()>("hide", &())
-                    .await;
+            if let Ok(bus) = Connection::open(Bus::Session).await {
+                let _ = lawn_launcher_selection::bus::hide_running(bus.native(), || guard()).await;
             }
         })
         .detach();
@@ -888,6 +924,24 @@ impl NativeDock {
         if m.epoch != self.tasks.epoch || !allowed(self.tasks.admission) {
             return vec![];
         }
+        if let Some(t) = self
+            .minimized_tasks()
+            .find(|t| Self::minimized_key(t.id) == m.key)
+        {
+            let mut rows = vec![MenuRow::item(
+                "restore",
+                tr("Restore"),
+                Choice::Task(t.id, Action::Activate),
+            )];
+            if t.closeable {
+                rows.push(MenuRow::item(
+                    "close",
+                    tr("Close"),
+                    Choice::Task(t.id, Action::Close),
+                ));
+            }
+            return rows;
+        }
         if m.key == TRASH_KEY {
             if m.confirm {
                 return vec![
@@ -913,6 +967,24 @@ impl NativeDock {
             return vec![];
         };
         let mut rows = vec![];
+        let app_task = app_menu_task(group);
+        if let (Some((id, rev, parent)), Some(task)) = (m.app_page, app_task)
+            && task.id == id
+            && task.application.revision == rev
+            && let Some(current) = task
+                .application
+                .rows
+                .iter()
+                .find(|r| r.id == parent && r.submenu)
+        {
+            rows.push(MenuRow::item(
+                "app-back",
+                tr("Back"),
+                Choice::AppPage(id, rev, current.parent),
+            ));
+            rows.extend(app_rows(task, parent));
+            return rows;
+        }
         for task in &group.windows {
             let mut row = MenuRow::item(
                 format!("window-{}", task.id),
@@ -929,6 +1001,13 @@ impl NativeDock {
         }
         if !group.windows.is_empty() {
             rows.push(MenuRow::separator("window-separator"));
+        }
+        if let Some(task) = app_task {
+            let app = app_rows(task, 0);
+            if !app.is_empty() {
+                rows.extend(app);
+                rows.push(MenuRow::separator("application-separator"));
+            }
         }
         if group.launchable || group.pinned {
             rows.push(MenuRow::item(
@@ -974,6 +1053,17 @@ impl NativeDock {
                 ));
             }
         } else if group.windows.len() > 1 {
+            if group.windows.len() <= 64
+                && same_owner(group)
+                && group.windows.iter().all(|w| w.closeable)
+            {
+                rows.push(MenuRow::item(
+                    "quit-group",
+                    tr("Quit"),
+                    Choice::CloseGroup(group.windows.iter().map(|w| w.id).collect()),
+                ));
+                return rows;
+            }
             for t in &group.windows {
                 if t.closeable {
                     let mut row = MenuRow::item(
@@ -1017,7 +1107,38 @@ impl NativeDock {
         {
             return;
         }
+        // Changed or removed rows cannot inherit a press from the old menu.
+        if !self
+            .menu_rows()
+            .iter()
+            .any(|r| r.enabled && r.action.as_ref() == Some(&choice))
+        {
+            return;
+        }
         match choice {
+            Choice::CloseGroup(members) => {
+                if let Some(id) = members.first().copied() {
+                    if self
+                        .session
+                        .as_ref()
+                        .and_then(|s| s.request_with_members(w, id, Action::CloseGroup, &members))
+                        .is_none()
+                    {
+                        self.error = Some(tr("Window action unavailable"));
+                    }
+                }
+                self.close_menu(cx);
+            }
+            Choice::AppPage(task, rev, id) => {
+                let Some(token) = self.token() else {
+                    return;
+                };
+                if let Some(m) = self.menu.as_mut() {
+                    m.app_page = (id != 0).then_some((task, rev, id));
+                    m.token = token;
+                }
+                cx.notify();
+            }
             Choice::Task(id, a) => {
                 self.task_action(id, a, w, cx);
                 self.close_menu(cx);
@@ -1061,6 +1182,97 @@ impl NativeDock {
             Choice::Cancel => self.close_menu(cx),
         }
     }
+}
+// An app ID is a display hint. Never merge metadata or a group close across
+// different Wayland connections just because the desktop ID looks alike.
+fn app_badge(count: u32, icon: Rect, opacity: f32, window: &Window, cx: &App) -> gpui::Div {
+    use lawn_toolkit::ui::{geometry::Color, label::Label};
+    let height = (icon.w * 0.34).round().max(14.);
+    let mut label = Label::new(if count > 99 {
+        "99+".to_string()
+    } else {
+        count.to_string()
+    });
+    label.set_font_size(f64::from((height * 0.6).round()));
+    label.set_weight(600);
+    label.set_font_features(vec![("tnum".into(), 1)]);
+    label.set_color(Some(Color::rgb(0xffffff).into()));
+    let measured = label.size_hint(window, cx);
+    let width = height.max(measured.width as f32 + height * 0.30);
+    let outset = (height * 0.2).round();
+    div()
+        .absolute()
+        .left(px(icon.right() + outset - width))
+        .top(px(icon.y - outset))
+        .w(px(width))
+        .h(px(height))
+        .rounded(px(height * 0.5))
+        .opacity(opacity)
+        .bg(gpui::rgb(0xff3b30))
+        .flex()
+        .justify_center()
+        .items_center()
+        .child(label.element(window, cx))
+}
+fn same_owner(group: &Group) -> bool {
+    group.windows.first().is_some_and(|first| {
+        first.application.owner != 0
+            && !first.app_id.is_empty()
+            && group
+                .windows
+                .iter()
+                .all(|w| w.application.owner == first.application.owner && w.app_id == first.app_id)
+    })
+}
+fn app_menu_task(group: &Group) -> Option<&TaskWindow> {
+    if !same_owner(group) {
+        return None;
+    }
+    group
+        .windows
+        .iter()
+        .find(|w| w.active && w.application.has_menu)
+        .or_else(|| group.windows.iter().find(|w| w.application.has_menu))
+}
+fn app_rows(task: &TaskWindow, parent: i32) -> Vec<MenuRow<Choice>> {
+    let mut rows = Vec::new();
+    let mut separator = None;
+    for r in task.application.rows.iter().filter(|r| r.parent == parent) {
+        if r.separator {
+            if !rows.is_empty() {
+                separator = Some(r.id);
+            }
+            continue;
+        }
+        if let Some(line) = separator.take() {
+            rows.push(MenuRow::separator(format!("app-sep-{line}")));
+        }
+        let choice = if r.submenu {
+            Choice::AppPage(task.id, task.application.revision, r.id)
+        } else {
+            Choice::Task(
+                task.id,
+                Action::AppMenu {
+                    revision: task.application.revision,
+                    item: r.id,
+                },
+            )
+        };
+        let mut row = MenuRow::item(
+            format!("app-{}-{}", task.id, r.id),
+            if r.submenu {
+                format!("{}  ›", r.label)
+            } else {
+                r.label.clone()
+            },
+            choice,
+        );
+        row.enabled = r.enabled;
+        row.checked = r.checked;
+        row.maximum_width = Some(320.);
+        rows.push(row);
+    }
+    rows
 }
 fn consume_menu_press(press: &mut Option<(u64, Choice)>, token: u64, choice: &Choice) -> bool {
     press.take().is_some_and(|(pressed_token, pressed_choice)| {
@@ -1210,17 +1422,29 @@ fn menu_position(
 }
 impl Render for NativeDock {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.output_owner.observe_configure(w);
         let options = dock_options(self.prefs);
         let viewport = w.viewport_size();
         let width = viewport.width.as_f32();
         let height = viewport.height.as_f32();
         if width <= 0. || height <= 0. {
+            self.tip.hide(cx);
+            if let Some(session) = &self.session {
+                let _ = session.minimized_previews(w, &[]);
+            }
+            self.assets.set_previews(Default::default());
             return div().size_full().into_any_element();
         }
         if matches!(
             self.tasks.admission,
             Admission::Inactive | Admission::Disconnected
         ) {
+            if self.zone != 0 {
+                w.set_exclusive_zone(px(0.));
+                self.zone = 0;
+            }
+            self.tip.hide(cx);
+            self.assets.set_previews(Default::default());
             if let Some(g) = &self.gate {
                 g.clear(w);
             }
@@ -1231,6 +1455,8 @@ impl Render for NativeDock {
         }
         let native = Rect::new(0., 0., width, height);
         let scale = f64::from(w.scale_factor());
+        let minimized = self.minimized_items();
+        self.strip.set_minimized(minimized);
         let items = self.items();
         let bound = if options.direction == Direction::Bottom {
             width
@@ -1263,8 +1489,66 @@ impl Render for NativeDock {
         ) else {
             return div().size_full().into_any_element();
         };
-        let zone = match g.reservation {
-            Reservation::Fixed(z) | Reservation::Dynamic(z) => z,
+        if let Some(session) = &self.session {
+            let visible = frame
+                .items
+                .iter()
+                .filter(|i| i.interactive && i.opacity > 0. && i.icon.clipped(native).is_some())
+                .map(|i| i.key.as_str())
+                .collect::<BTreeSet<_>>();
+            let ids = self
+                .minimized_tasks()
+                .filter(|t| visible.contains(Self::minimized_key(t.id).as_str()))
+                .map(|t| t.id)
+                .take(32)
+                .collect::<Vec<_>>();
+            let images = session
+                .minimized_previews(w, &ids)
+                .into_iter()
+                .map(|(id, v)| (Self::minimized_key(id), v))
+                .collect();
+            self.assets.set_previews(images);
+        }
+        self.tip.sync(
+            &frame,
+            self.hovered.as_deref().filter(|_| {
+                self.menu.is_none()
+                    && self.pressed.is_none()
+                    && self.drag_start.is_none()
+                    && !cx.has_active_drag()
+                    && self.live_allowed()
+            }),
+            self.error.as_deref(),
+            options.direction,
+            w,
+            cx,
+        );
+        let metrics = g.metrics();
+        let reach = if options.magnification() {
+            self.strip.layout.window_across(
+                options,
+                scale,
+                self.strip.layout.rest_window_thickness(),
+            )
+        } else {
+            0
+        };
+        let managed = self.session.as_ref().is_some_and(|s| {
+            s.set_edge_policy(
+                w,
+                self.prefs.visibility,
+                presentation::fixed_reservation(options, metrics),
+                reach,
+                self.menu.is_some() || self.drag_start.is_some(),
+            )
+        });
+        // v2 supplies the effective reservation itself, so the normal layer
+        // never owns an additional strut. Unsupported auto modes stay visible
+        // and non-reserving; don't hide a layer with no authoritative revealer.
+        let zone = if managed {
+            0
+        } else {
+            reservation(options, metrics)
         };
         if zone != self.zone {
             self.zone = zone;
@@ -1425,6 +1709,40 @@ impl Render for NativeDock {
                     w,
                     cx,
                 ));
+        // Snapshot target slots once per actual button press, rather than
+        // chasing the already-previewed order while icons animate underneath.
+        let pin_slots: Rc<Vec<(String, Rect)>> = Rc::new(
+            frame
+                .items
+                .iter()
+                .filter(|i| {
+                    i.interactive
+                        && i.opacity > 0.
+                        && (i.key == APPS_KEY || self.pins.ids().contains(&i.key))
+                })
+                .map(|i| (i.key.clone(), i.slot))
+                .collect(),
+        );
+        // Draw badges beneath transparent hit targets and never give them an
+        // independent input region. Their anchor follows the animated artwork.
+        if self.tasks.available() {
+            for i in &frame.items {
+                if i.opacity <= 0. || !i.icon.valid() {
+                    continue;
+                }
+                if let Some(g) = self.groups.get(&i.key).filter(|g| same_owner(g)) {
+                    let count = g
+                        .windows
+                        .iter()
+                        .map(|w| w.application.badge)
+                        .max()
+                        .unwrap_or(0);
+                    if count > 0 {
+                        root = root.child(app_badge(count, i.icon, i.opacity, w, cx));
+                    }
+                }
+            }
+        }
         for i in frame
             .items
             .iter()
@@ -1434,22 +1752,35 @@ impl Render for NativeDock {
             let right = key.clone();
             let right_down = key.clone();
             let left_down = key.clone();
+            let pin_slots = pin_slots.clone();
+            let drop_target = key.clone();
+            let slot = i.slot;
             let hover = key.clone();
-            let label = self
-                .error
-                .as_ref()
-                .map(|err| format!("{} — {err}", i.label))
-                .unwrap_or_else(|| i.label.clone());
-            let mut hit = dock_view::absolute(i.slot)
+            let hit = dock_view::absolute(i.slot)
                 .id(format!("hit-{key}"))
                 .cursor_pointer()
                 .on_hover(cx.listener(move |s, on, _, cx| {
                     if *on {
+                        s.tip_leave = None;
                         s.hovered = Some(hover.clone());
+                        cx.notify();
                     } else if s.hovered.as_ref() == Some(&hover) {
-                        s.hovered = None;
+                        let key = hover.clone();
+                        s.tip_leave = Some(cx.spawn(async move |owner, cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(150))
+                                .await;
+                            let _ = owner.update(cx, |s, cx| {
+                                if s.hovered.as_ref() == Some(&key) {
+                                    s.hovered = None;
+                                    cx.notify();
+                                }
+                            });
+                        }));
                     }
-                    cx.notify();
+                }))
+                .on_drop(cx.listener(move |s, files: &gpui::ExternalPaths, w, cx| {
+                    s.accept_paths(files, &drop_target, slot, options.direction, w, cx);
                 }))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1459,8 +1790,10 @@ impl Render for NativeDock {
                             return;
                         }
                         s.pressed = Some((left_down.clone(), MouseButton::Left));
+                        s.tear_off_armed = false;
                         s.drag_consumed = false;
                         s.drag_preview = None;
+                        s.drag_slots = Some(pin_slots.clone());
                         s.drag_start = Some((left_down.clone(), event.position));
                         cx.notify();
                     }),
@@ -1468,6 +1801,11 @@ impl Render for NativeDock {
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(move |s, _, w, cx| {
+                        // GPUI also translates a real OS file drop into MouseUp.
+                        // A submitted external offer is not an icon click.
+                        if cx.has_active_drag() {
+                            return;
+                        }
                         if !s.interactive(w) {
                             s.cancel_gesture();
                             cx.notify();
@@ -1511,10 +1849,6 @@ impl Render for NativeDock {
                         cx.stop_propagation();
                     }),
                 );
-            if self.menu.is_none() {
-                hit =
-                    hit.tooltip(move |_, cx| cx.new(|_| TooltipContent::new(label.clone())).into());
-            }
             root = root.child(hit);
         }
         if let Some((r, arrow)) = menu
@@ -1530,6 +1864,23 @@ impl Render for NativeDock {
                 move |s, a, w, cx| s.choose(token, a, w, cx),
             )));
         }
+        let owner = cx.weak_entity();
+        root = root.child(
+            gpui::canvas(
+                |_, _, _| (),
+                move |_, _, w, _| {
+                    dock_drop::track_pin_grab(
+                        owner,
+                        g.rest_panel,
+                        g.metrics().thickness(),
+                        options.direction,
+                        w,
+                    );
+                },
+            )
+            .absolute()
+            .size(px(1.)),
+        );
         root.on_mouse_move(cx.listener(move |s, event: &gpui::MouseMoveEvent, w, cx| {
             if !s.interactive(w) {
                 return;
@@ -1543,28 +1894,34 @@ impl Render for NativeDock {
             if let Some((key, start)) = &s.drag_start {
                 let dx = (event.position.x - start.x).as_f32();
                 let dy = (event.position.y - start.y).as_f32();
-                if dx * dx + dy * dy >= 100. && s.pins.ids().contains(key) {
-                    let target = frame
-                        .items
-                        .iter()
-                        .find(|i| {
-                            i.interactive
-                                && i.opacity > 0.
-                                && i.slot
-                                    .contains(event.position.x.as_f32(), event.position.y.as_f32())
-                        })
-                        .map(|i| i.key.clone());
-                    if let Some(target) = target
-                        && target != *key
-                        && s.pins.ids().contains(&target)
-                    {
-                        let next = (key.clone(), target);
-                        if s.drag_preview.as_ref() != Some(&next) {
-                            s.drag_preview = Some(next);
-                            s.drag_consumed = true;
-                            s.pressed = None;
-                            cx.notify();
-                        }
+                if dx * dx + dy * dy >= 100.
+                    && !s.tear_off_armed
+                    && (s.pins.ids().contains(key) || s.catalog.get(key).is_some())
+                {
+                    let pos = event.position;
+                    let target = s.drag_slots.as_deref().and_then(|slots| {
+                        slots
+                            .iter()
+                            .find(|(_, r)| r.contains(pos.x.as_f32(), pos.y.as_f32()))
+                            .map(|(id, r)| {
+                                if id == APPS_KEY {
+                                    (s.pins.ids().first().cloned(), false)
+                                } else {
+                                    let after = if options.direction == Direction::Bottom {
+                                        pos.x.as_f32() >= r.x + r.w / 2.
+                                    } else {
+                                        pos.y.as_f32() >= r.y + r.h / 2.
+                                    };
+                                    (Some(id.clone()), after)
+                                }
+                            })
+                    });
+                    let next = target.map(|(id, after)| (key.clone(), id, after));
+                    if !s.drag_consumed || s.drag_preview != next {
+                        s.drag_consumed = true;
+                        s.drag_preview = next;
+                        s.pressed = None;
+                        cx.notify();
                     }
                 }
             }
@@ -1581,9 +1938,12 @@ impl Render for NativeDock {
         .on_hover(cx.listener(|s, on, _, cx| {
             s.pointer_inside = *on;
             if !*on {
-                s.cancel_gesture();
+                // Leaving this element during an implicit pointer grab does
+                // not end the gesture. A real platform leave cancels it.
+                if s.drag_start.is_none() {
+                    s.cancel_gesture();
+                }
                 s.strip.leave();
-                s.hovered = None;
                 if let Some(token) = s.menu.as_ref().map(|m| m.token) {
                     cx.spawn(async move |weak, cx| {
                         cx.background_executor()

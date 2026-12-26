@@ -3175,8 +3175,11 @@ dependencies = [
  "gpui-fast-platform",
  "image",
  "lawn-files",
+ "lawn-launcher-selection",
  "lawn-toolkit",
  "raw-window-handle",
+ "rustix",
+ "toml_edit",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
@@ -3203,6 +3206,19 @@ name = "lawn-framework-common"
 version = "0.1.0"
 dependencies = [
  "lawn-toolkit",
+]
+
+[[package]]
+name = "lawn-launcher-selection"
+version = "0.1.0"
+source = "git+https://github.com/os-medusa/lawn-launcher?rev=f995796cc854313271f74624aa1cb93cc513f188#f995796cc854313271f74624aa1cb93cc513f188"
+dependencies = [
+ "async-io",
+ "futures-lite",
+ "libc",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -5934,6 +5950,7 @@ dependencies = [
  "indexmap",
  "toml_datetime 1.1.3+spec-1.1.0",
  "toml_parser",
+ "toml_writer",
  "winnow 1.0.5",
 ]
 

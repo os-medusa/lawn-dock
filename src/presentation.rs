@@ -973,8 +973,8 @@ impl DockOptions {
         }
     }
 }
-/// Until compositor-owned hide/reveal is negotiated, keep visible with a real
-/// rest reservation instead of simulating collision/fullscreen authority.
+/// Unmagnified thickness supplied to the compositor. Independent of menus,
+/// temporary magnification and visibility policy.
 pub fn fixed_reservation(options: DockOptions, metrics: DockMetrics) -> i32 {
     metrics.thickness() + options.edge_gap() + 1
 }

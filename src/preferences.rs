@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! Read original shared shell settings without writing Cutefish's configuration.
-use lawn_toolkit::base::{paths, settings::Settings};
-use std::path::{Path, PathBuf};
+//! Dock-owned preferences and ordered pins. No Cutefish configuration dependency.
+use std::{fs, io, path::Path};
+use toml_edit::{DocumentMut, Item};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     Left,
@@ -44,41 +44,72 @@ impl Default for DockPrefs {
         }
     }
 }
-pub fn shell_config() -> PathBuf {
-    paths::config_home().join("cutefish/shell.conf")
+pub(crate) fn document(path: &Path) -> io::Result<DocumentMut> {
+    match fs::read_to_string(path) {
+        Ok(data) => data
+            .parse()
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(DocumentMut::new()),
+        Err(e) => Err(e),
+    }
 }
 impl DockPrefs {
-    pub fn read(path: &Path) -> Self {
-        let settings = Settings::new(path);
-        let tint = settings.double_value("Dock/GlassTint", 0.5);
-        Self {
-            icon_size: settings.int_value("Dock/IconSize", 54).clamp(1, 128) as i32,
-            direction: match settings.int_value("Dock/Direction", 1) {
-                0 => Direction::Left,
-                2 => Direction::Right,
-                _ => Direction::Bottom,
-            },
-            style: if settings.int_value("Dock/Style", 0) == 1 {
-                Style::Docked
-            } else {
-                Style::Floating
-            },
-            visibility: match settings.int_value("Dock/Visibility", 0) {
-                1 => Visibility::AlwaysHide,
-                2 => Visibility::IntellHide,
-                _ => Visibility::AlwaysShow,
-            },
-            edge_margins: settings.int_value("Dock/EdgeMargins", 10).clamp(0, 128) as i32,
-            glass_tint: if tint.is_finite() {
-                tint.clamp(0., 1.)
-            } else {
-                0.5
-            },
-            minimized_area: settings.bool_value("Dock/MinimizedArea", true),
-            magnified_icon_size: settings
-                .int_value("Dock/MagnifiedIconSize", 0)
-                .clamp(0, 128) as i32,
+    pub fn load(path: &Path) -> io::Result<Self> {
+        let doc = document(path)?;
+        let mut p = Self::default();
+        let Some(settings) = doc.get("dock") else {
+            return Ok(p);
+        };
+        let settings = settings
+            .as_table_like()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "dock must be a table"))?;
+        let invalid =
+            |name: &str| io::Error::new(io::ErrorKind::InvalidData, format!("invalid dock.{name}"));
+        let int = |key: &str, low: i64, high: i64, default: i32| -> io::Result<i32> {
+            settings.get(key).map_or(Ok(default), |v| {
+                v.as_integer()
+                    .filter(|n| (low..=high).contains(n))
+                    .map(|n| n as i32)
+                    .ok_or_else(|| invalid(key))
+            })
+        };
+        p.icon_size = int("icon_size", 1, 128, p.icon_size)?;
+        p.magnified_icon_size = int("magnified_icon_size", 0, 128, p.magnified_icon_size)?;
+        p.edge_margins = int("edge_margins", 0, 128, p.edge_margins)?;
+        if let Some(v) = settings.get("direction") {
+            p.direction = match v.as_str() {
+                Some("left") => Direction::Left,
+                Some("bottom") => Direction::Bottom,
+                Some("right") => Direction::Right,
+                _ => return Err(invalid("direction")),
+            };
         }
+        if let Some(v) = settings.get("style") {
+            p.style = match v.as_str() {
+                Some("floating") => Style::Floating,
+                Some("docked") => Style::Docked,
+                _ => return Err(invalid("style")),
+            };
+        }
+        if let Some(v) = settings.get("visibility") {
+            p.visibility = match v.as_str() {
+                Some("always-show") => Visibility::AlwaysShow,
+                Some("always-hide") => Visibility::AlwaysHide,
+                Some("intellihide") => Visibility::IntellHide,
+                _ => return Err(invalid("visibility")),
+            };
+        }
+        if let Some(v) = settings.get("glass_tint") {
+            p.glass_tint = v
+                .as_float()
+                .or_else(|| v.as_integer().map(|n| n as f64))
+                .filter(|n| (0.0..=1.0).contains(n))
+                .ok_or_else(|| invalid("glass_tint"))?;
+        }
+        if let Some(v) = settings.get("minimized_area") {
+            p.minimized_area = Item::as_bool(v).ok_or_else(|| invalid("minimized_area"))?;
+        }
+        Ok(p)
     }
     pub fn edge_gap(self) -> i32 {
         if self.style == Style::Docked {
@@ -101,23 +132,8 @@ const DEFAULT_PINS: &[&str] = &[
     "cutefish-screenshot",
     "cutefish-videoplayer",
 ];
-pub fn source_pins(path: &Path) -> Vec<String> {
-    let settings = Settings::new(path);
-    let defaults = DEFAULT_PINS
-        .iter()
-        .map(|id| (*id).to_owned())
-        .collect::<Vec<_>>();
-    settings
-        .string_list_value("Dock/Pinned", &defaults)
-        .into_iter()
-        .map(|id| {
-            if id.starts_with('/') || id.ends_with(".desktop") {
-                id
-            } else {
-                format!("{id}.desktop")
-            }
-        })
-        .collect()
+pub fn default_pins() -> impl Iterator<Item = String> {
+    DEFAULT_PINS.iter().map(|id| format!("{id}.desktop"))
 }
 #[cfg(test)]
 mod tests {
@@ -125,8 +141,8 @@ mod tests {
     #[test]
     fn source_defaults() {
         let p = Path::new("/nonexistent-lawn-dock-test/shell.conf");
-        assert_eq!(DockPrefs::read(p), DockPrefs::default());
-        assert_eq!(source_pins(p)[0], "cutefish-overview.desktop");
+        assert_eq!(DockPrefs::load(p).unwrap(), DockPrefs::default());
+        assert_eq!(default_pins().next().unwrap(), "cutefish-overview.desktop");
         assert_eq!(DockPrefs::default().edge_gap(), 5);
     }
 }

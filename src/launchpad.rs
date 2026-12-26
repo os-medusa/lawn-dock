@@ -6,7 +6,9 @@
 //! launchpad_navigation,launchpad_category,launchpad_view}. No second
 //! ApplicationRegistry, D-Bus name, compositor shell role, task/snapshot,
 //! wallpaper sampling, or duplicate Favorites/folder persistence.
-//! Caller tries actual org.cutefish.Launchpad first and supplies the exact
+//! Used only when no preference is set and activation confirms that Classic
+//! is not installed. An explicitly selected provider is never substituted.
+//! Caller supplies the exact
 //! weak parent/session epoch predicate; dismiss on real endpoint or revocation.
 use crate::dock_menu::{MenuRow, menu_size_for, render_menu};
 use gpui::{

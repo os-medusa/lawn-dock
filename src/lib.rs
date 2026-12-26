@@ -20,7 +20,7 @@ fn absolute_env(name: &str) -> Option<PathBuf> {
 pub fn config_path() -> io::Result<PathBuf> {
     absolute_env("XDG_CONFIG_HOME")
         .or_else(|| absolute_env("HOME").map(|p| p.join(".config")))
-        .map(|p| p.join("lawn-dock/pins"))
+        .map(|p| p.join("medusium/ru.medusium.lawn.Dock.toml"))
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
@@ -78,16 +78,39 @@ pub fn launch_package(id: &str) -> io::Result<Child> {
 pub struct Pins(Vec<String>);
 impl Pins {
     pub fn load(path: &Path) -> io::Result<Self> {
-        let data = match fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(e),
-        };
-        let mut pins = Self::default();
-        for line in data.lines() {
-            pins.pin(line);
+        let doc = preferences::document(path)?;
+        if let Some(values) = doc.get("pinned") {
+            let values = values.as_array().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "pinned must be a string array")
+            })?;
+            let mut pins = Self::default();
+            for value in values.iter() {
+                let id = value.as_str().filter(|id| valid_id(id)).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid pinned application ID")
+                })?;
+                pins.pin(id);
+            }
+            return Ok(pins);
         }
-        Ok(pins)
+        // Upgrade only our former private pin list, never Cutefish settings.
+        if path
+            .file_name()
+            .is_some_and(|v| v == "ru.medusium.lawn.Dock.toml")
+            && let Some(root) = path.parent().and_then(Path::parent)
+        {
+            match fs::read_to_string(root.join("lawn-dock/pins")) {
+                Ok(data) => {
+                    let mut pins = Self::default();
+                    for id in data.lines() {
+                        pins.pin(id);
+                    }
+                    return Ok(pins);
+                }
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => (),
+            }
+        }
+        Ok(Self::default())
     }
     pub fn ids(&self) -> &[String] {
         &self.0
@@ -97,6 +120,44 @@ impl Pins {
             return false;
         }
         self.0.push(id.to_owned());
+        true
+    }
+    /// Insert the offered sequence at a boundary in the current pin list.
+    /// Existing pins move rather than duplicate; resolve anchors under the file lock.
+    pub fn place(&mut self, ids: &[String], anchor: Option<(&str, bool)>) -> bool {
+        if ids.is_empty() || ids.iter().any(|id| !valid_id(id)) {
+            return false;
+        }
+        let boundary = match anchor {
+            Some((id, after)) => {
+                let Some(i) = self.0.iter().position(|v| v == id) else {
+                    return false;
+                };
+                i + usize::from(after)
+            }
+            None => self.0.len(),
+        };
+        let mut offered = std::collections::HashSet::new();
+        let batch: Vec<_> = ids
+            .iter()
+            .filter(|id| offered.insert(id.as_str()))
+            .cloned()
+            .collect();
+        let insert_at = self.0[..boundary]
+            .iter()
+            .filter(|v| !offered.contains(v.as_str()))
+            .count();
+        let mut next = self
+            .0
+            .iter()
+            .filter(|v| !offered.contains(v.as_str()))
+            .cloned()
+            .collect::<Vec<_>>();
+        next.splice(insert_at..insert_at, batch);
+        if next == self.0 {
+            return false;
+        }
+        self.0 = next;
         true
     }
     pub fn unpin(&mut self, id: &str) -> bool {
@@ -149,18 +210,25 @@ impl Pins {
             .mode(0o600)
             .open(parent.join("pins.lock"))?;
         lock.lock()?;
-        match fs::symlink_metadata(path) {
-            Ok(_) => Self::load(path),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let mut pins = Self::default();
-                for id in seed {
-                    pins.pin(&id);
-                }
-                pins.save(path)?;
-                Ok(pins)
-            }
-            Err(e) => Err(e),
+        let doc = preferences::document(path)?;
+        if doc.contains_key("pinned") {
+            return Self::load(path);
         }
+        let legacy_exists = path
+            .file_name()
+            .is_some_and(|v| v == "ru.medusium.lawn.Dock.toml")
+            && path
+                .parent()
+                .and_then(Path::parent)
+                .is_some_and(|dir| dir.join("lawn-dock/pins").is_file());
+        let mut pins = Self::load(path)?;
+        if !legacy_exists {
+            for id in seed {
+                pins.pin(&id);
+            }
+        }
+        pins.save(path)?;
+        Ok(pins)
     }
     fn save(&self, path: &Path) -> io::Result<()> {
         use std::{
@@ -171,6 +239,14 @@ impl Pins {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         fs::create_dir_all(parent)?;
+        // Edit only our key, preserving unrelated settings, tables and comments.
+        let mut doc = preferences::document(path)?;
+        doc["pinned"] = toml_edit::value(
+            self.0
+                .iter()
+                .map(String::as_str)
+                .collect::<toml_edit::Array>(),
+        );
         let temp = parent.join(format!(
             ".pins-{}-{}",
             std::process::id(),
@@ -182,11 +258,10 @@ impl Pins {
             .mode(0o600)
             .open(&temp)?;
         let result = (|| {
-            for id in &self.0 {
-                writeln!(file, "{id}")?;
-            }
+            file.write_all(doc.to_string().as_bytes())?;
             file.sync_all()?;
-            fs::rename(&temp, path)
+            fs::rename(&temp, path)?;
+            fs::File::open(parent)?.sync_all()
         })();
         if result.is_err() {
             let _ = fs::remove_file(&temp);

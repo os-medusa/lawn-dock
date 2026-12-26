@@ -63,10 +63,19 @@ pub struct StripState {
     items: BTreeMap<String, Item>,
     old_slots: BTreeMap<String, SlotGeometry>,
     bounces: BTreeMap<String, LaunchBounce>,
+    minimized_items: BTreeMap<String, Item>,
     trash: Option<Item>,
     initialized: bool,
 }
 impl StripState {
+    pub fn set_minimized(&mut self, items: Vec<Item>) {
+        // Disappearing private content is removed immediately. Don't retain
+        // a texture or stale restore target for an outgoing presentation.
+        self.minimized.set_animations_enabled(false);
+        self.minimized
+            .set_keys(&items.iter().map(|i| i.key.clone()).collect::<Vec<_>>());
+        self.minimized_items = items.into_iter().map(|i| (i.key.clone(), i)).collect();
+    }
     pub fn update(
         &mut self,
         items: &[Item],
@@ -87,7 +96,7 @@ impl StripState {
         let allow_motion = animate;
         let animate = allow_motion && self.initialized;
         self.apps.set_animations_enabled(animate);
-        self.minimized.set_animations_enabled(animate);
+        self.minimized.set_animations_enabled(false);
         self.apps.set_opens_for_new_icons(animate);
         for item in items {
             if self.items.get(&item.key) != Some(item) {
@@ -264,6 +273,23 @@ impl StripState {
                 dimmed == Some(&e.key),
                 !e.leaving,
             ));
+        }
+        for e in self.minimized.entries() {
+            if let Some(item) = self.minimized_items.get(&e.key)
+                && let Some(slot) = g.minimized_slot(&self.minimized, e)
+            {
+                frame.items.push(visual(
+                    item,
+                    slot,
+                    options.direction,
+                    scale,
+                    1.,
+                    1.,
+                    0.,
+                    dimmed == Some(&e.key),
+                    true,
+                ));
+            }
         }
         if let Some(trash) = &self.trash {
             frame.items.push(visual(
