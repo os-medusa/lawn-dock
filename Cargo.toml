@@ -12,6 +12,7 @@ gui = ["dep:gpui", "dep:gpui_platform", "files", "lawn-toolkit/gpui-fast"]
 files = ["dep:lawn-files"]
 compositor-protocols = ["dep:wayland-client", "dep:wayland-backend", "dep:wayland-scanner", "dep:wayland-protocols", "dep:bitflags"]
 native-tasks = ["gui", "compositor-protocols", "dep:gpui_platform_linux", "dep:raw-window-handle"]
+popup-test-support = ["native-tasks", "gpui/test-support"]
 visual-capture = ["gui", "gpui/test-support", "gpui_platform/headless-renderer", "gpui_platform/text-system", "dep:image"]
 
 [dependencies]

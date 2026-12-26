@@ -26,6 +26,7 @@ use lawn_toolkit::{
         icon::{Icon, theme_icon_resolution},
         icon_loader,
         label::{Label, TextAlignment},
+        popup_host::deferred_exact_popup,
         search_field::SearchField,
         text_field_view::{TextFieldEvent, TextFieldView},
         theme::Theme,
@@ -848,6 +849,26 @@ fn label(text: impl Into<String>, font: f64, weight: i32, window: &Window, cx: &
     label.set_vertically_centered(true);
     label.element(window, cx)
 }
+/// Preserve the fallback's measured point and original asymmetric margins.
+/// Unlike a generic Positioner, do not add client-decoration insets or round
+/// fractional logical input coordinates.
+fn context_menu_origin(
+    position: Point<Pixels>,
+    viewport: gpui::Size<Pixels>,
+    extent: gpui::Size<Pixels>,
+) -> Point<Pixels> {
+    gpui::point(
+        position
+            .x
+            .min(viewport.width - extent.width - px(7.))
+            .max(px(6.)),
+        position
+            .y
+            .min(viewport.height - extent.height - px(7.))
+            .max(px(6.)),
+    )
+}
+
 impl Render for Launchpad {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.allowed(cx) {
@@ -1104,16 +1125,23 @@ impl Render for Launchpad {
             let rows = self.context_rows(&menu.target);
             if !rows.is_empty() {
                 let s = menu_size_for(&rows, Edge::None, window, cx);
-                let x = menu
-                    .position
-                    .x
-                    .min(viewport.width - s.width - px(7.))
-                    .max(px(6.));
-                let y = menu
-                    .position
-                    .y
-                    .min(viewport.height - s.height - px(7.))
-                    .max(px(6.));
+                let origin = context_menu_origin(menu.position, viewport, s);
+                let content = div()
+                    .absolute()
+                    .left(origin.x)
+                    .top(origin.y)
+                    .child(render_menu(
+                        &rows,
+                        Edge::None,
+                        0.,
+                        window,
+                        cx,
+                        |view, action, window, cx| match action {
+                            MenuAction::Open(id) => view.launch_app(&id, window, cx),
+                            MenuAction::Pin(id, pin) => view.pin(&id, pin, window, cx),
+                            MenuAction::Category(category) => view.select(category, window, cx),
+                        },
+                    ));
                 root = root
                     .child(
                         div()
@@ -1130,18 +1158,10 @@ impl Render for Launchpad {
                                 }),
                             ),
                     )
-                    .child(div().absolute().left(x).top(y).child(render_menu(
-                        &rows,
-                        Edge::None,
-                        0.,
-                        window,
-                        cx,
-                        |view, action, window, cx| match action {
-                            MenuAction::Open(id) => view.launch_app(&id, window, cx),
-                            MenuAction::Pin(id, pin) => view.pin(&id, pin, window, cx),
-                            MenuAction::Category(category) => view.select(category, window, cx),
-                        },
-                    )));
+                    // Ordinary fallback only. The already measured rectangle
+                    // stays in this window; Toolkit shares deferred layer order
+                    // without moving it or claiming focus/native popup authority.
+                    .child(deferred_exact_popup(content, cx));
             }
         }
         root
@@ -1150,6 +1170,22 @@ impl Render for Launchpad {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn context_menu_origin_keeps_original_asymmetric_margins_and_fractional_point() {
+        let viewport = size(px(512.), px(420.));
+        let extent = size(px(168.), px(88.));
+        let point = gpui::point(px(80.25), px(90.75));
+        assert_eq!(context_menu_origin(point, viewport, extent), point);
+        assert_eq!(
+            context_menu_origin(gpui::point(px(0.), px(0.)), viewport, extent),
+            gpui::point(px(6.), px(6.)),
+        );
+        assert_eq!(
+            context_menu_origin(gpui::point(px(511.), px(419.)), viewport, extent),
+            gpui::point(px(337.), px(325.)),
+        );
+    }
+
     #[test]
     fn source_800x500_grid_and_compact_metrics() {
         let m = Metrics::compute(800, 500);
@@ -1189,3 +1225,6 @@ mod tests {
         assert!(filtered(&empty, &Pins::default(), IN_DOCK, "").is_empty());
     }
 }
+
+#[cfg(all(test, feature = "popup-test-support"))]
+mod popup_host_tests;

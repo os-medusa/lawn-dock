@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: os-medusa/lawn-toolkit
-          ref: 05facb22b33c24c1bb4f5f166d25b420b448a989
+          ref: 9e2d0205f2badf41cc1e26e2625b0b4f568cca46
           path: deps/lawn-toolkit
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -45,6 +45,7 @@ jobs:
       - run: cargo test --locked --no-default-features --features files
       - run: cargo test --locked --no-default-features --features compositor-protocols --lib
       - run: cargo test --locked
+      - run: cargo test --locked --features popup-test-support
       - run: cargo check --locked --all-targets
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo run --locked --no-default-features -- --version

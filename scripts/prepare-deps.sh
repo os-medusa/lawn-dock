@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 framework=65c0f0d0b60c8a990d07ce1803e318060ead1ae1
-toolkit=05facb22b33c24c1bb4f5f166d25b420b448a989
+toolkit=9e2d0205f2badf41cc1e26e2625b0b4f568cca46
 mkdir -p deps
 prepare_one() {
   local repo=$1 sha=$2 path="deps/$1"

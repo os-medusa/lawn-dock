@@ -21,6 +21,10 @@ processes to guess running applications.
   Ordinary unsupported sessions do not fabricate running windows.
 - Actual same-layer task menus and input region; native compositor glass where
   authorized. Source rest reservation stays independent of animated geometry.
+  The ordinary catalog fallback uses Toolkit's exact-position window-local
+  deferred layer backed by gpui-base; it keeps its measured origin, original
+  menu shape/dismissal and captured parent admission. Native task menus keep
+  their inline layer, frame gate, semantic action token and real input serial.
 - Existing Launchpad service, or an ordinary catalog-backed fallback with
   native search and real pin interactions. Trash uses actual service or URI
   handler, with explicit permanent deletion confirmation.
@@ -33,9 +37,13 @@ reference workflow compares real original C++ and Rust GPUI rendering at
 
 ## Build
 
-The exact Toolkit and Framework source dependencies are public. `scripts/prepare-deps.sh` checks out the same exact versions as
-Lawn Panel and rewrites only the copied Framework workspace manifest's
-Toolkit source to the sibling checkout. The pinned official GPUI Fast 0.1.24 Linux crate is prepared from its authenticated archive and narrow native Wayland patch; dependency source is not vendored.
+The Toolkit and Framework source repositories are public.
+`scripts/prepare-deps.sh` checks out the exact shared Toolkit popup revision
+and existing Framework version, then rewrites only the copied Framework
+workspace manifest's original Toolkit source to that sibling checkout.
+The four client checkout references use the published, reviewed combined
+Toolkit Scroller + popup revision. The disposable native integration fixture
+retains its independent compositor and Toolkit pins. The pinned official GPUI Fast 0.1.24 Linux crate is prepared from its authenticated archive and narrow native Wayland patch; dependency source is not vendored.
 Use Rust 1.101.0, native GPUI/Wayland, ICU and GIO dependencies.
 
 ```sh
@@ -51,7 +59,14 @@ cargo run -- --dock
 cargo test --locked --no-default-features
 cargo test --locked --no-default-features --features files
 cargo test --locked
+cargo test --locked --features popup-test-support
 ```
+The opt-in popup tests exercise actual GPUI Fast layout and input dispatch in
+its TestApp at logical scale 1, 1.5 and 2, not a native Wayland compositor.
+They compare the previous inline and shared exact-position fallback, disabled
+rows, release outside, dismissal, focus, and parent revocation. The source
+native menu geometry and reservation are separately checked; these tests do
+not fabricate native seat/configure/commit authority.
 
 Native mode explicitly fails instead of opening a fake xdg-toplevel on a
 compositor without layer shell. Lawn's native session must implement the
@@ -67,3 +82,12 @@ was reviewed for behaviour only; no original source copied.
 The narrow GPUI Fast Linux patch modifies the upstream Wayland platform/host
 extension files from the exact official 0.1.24 crate, retaining its source
 headers. Its original Apache-2.0 license is in LICENSES/GPUI-Apache-2.0.txt.
+Toolkit's new popup presentation uses gpui-base 1.1.0 (Apache-2.0, Longbridge,
+LICENSES/GPUI-Base-Apache-2.0.txt). Do not enable its default GPUI backend or
+gpui-component: Dock continues to use exactly one GPUI Fast 0.1.24 runtime.
+The Dock retains its existing authenticated native Fast patch; the separate
+Toolkit Scroller Wayland finger-phase patch is **not** combined with the Dock
+transport by this migration. Native Scroller phase behavior is not qualified
+here. A generic Popup/PopoverState/focus trap
+would introduce different focus and positioning semantics, and a
+beyond-window layer is not the compositor-admitted Dock task surface.

@@ -2,7 +2,7 @@ name: Native Dock integration
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, popup/gpui-base]
     paths:
       - '.github/workflows/native-e2e.yml'
       - 'ci/native-e2e/**'
@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   dock-wayland:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/popup/gpui-base'
     runs-on: ubuntu-latest
     container: debian:trixie-slim
     timeout-minutes: 50
@@ -55,7 +55,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: os-medusa/lawn-toolkit
-          ref: 05facb22b33c24c1bb4f5f166d25b420b448a989
+          ref: 9e2d0205f2badf41cc1e26e2625b0b4f568cca46
           path: dock/deps/lawn-toolkit
           persist-credentials: false
       - name: Checkout exact Dock Framework

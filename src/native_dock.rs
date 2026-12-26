@@ -1672,6 +1672,103 @@ mod tests {
         );
     }
     #[test]
+    fn existing_same_layer_menu_fits_expansion_without_growing_reservation() {
+        // Run the existing production StripState and exact menu_position,
+        // not an independent popup approximation. Geometry only: native
+        // seat/serial and frame submission remain separately gated.
+        for scale in [1., 1.5, 2.] {
+            for direction in [Direction::Bottom, Direction::Left, Direction::Right] {
+                let options = presentation::DockOptions {
+                    direction,
+                    ..Default::default()
+                };
+                let along = 1440;
+                let mut strip = StripState::default();
+                let rows = [
+                    dock_layout::apps_item(),
+                    Item {
+                        key: "fixture.desktop".into(),
+                        label: "Fixture".into(),
+                        artwork: Artwork::Missing,
+                        running: true,
+                        pinned: true,
+                        interactive: true,
+                    },
+                ];
+                strip.update(
+                    &rows,
+                    dock_layout::trash_item(false),
+                    options,
+                    Some(along),
+                    false,
+                );
+                let base = strip.layout.window_across(
+                    options,
+                    scale,
+                    strip.layout.window_thickness(options),
+                );
+                let native = |cross| {
+                    if direction == Direction::Bottom {
+                        RectI::new(0, 0, along, cross)
+                    } else {
+                        RectI::new(0, 0, cross, along)
+                    }
+                };
+                let (_, original) = strip.frame(options, native(base), scale, None).unwrap();
+                let (mw, mh) = if direction == Direction::Bottom {
+                    (168., 108.)
+                } else {
+                    (176., 100.)
+                };
+                let extra = if direction == Direction::Bottom {
+                    mh
+                } else {
+                    mw
+                } + MENU_GAP;
+                let step = presentation::device_step(scale);
+                let expanded = ((base as f32 + extra).ceil() as i32 + step - 1) / step * step;
+                let geometry = native(expanded);
+                let (frame, g) = strip.frame(options, geometry, scale, None).unwrap();
+                assert_eq!(original.reservation, g.reservation);
+                let icon = frame
+                    .items
+                    .iter()
+                    .find(|i| i.key == "fixture.desktop")
+                    .unwrap()
+                    .icon;
+                let viewport = Rect::new(0., 0., geometry.width as f32, geometry.height as f32);
+                let min_edge = BubbleShape {
+                    continuous_corners: true,
+                    radius: 14.,
+                    arrow_width: 14.,
+                    arrow_length: 8.,
+                    ..Default::default()
+                }
+                .minimum_edge_length() as f32;
+                let (r, arrow) =
+                    menu_position(direction, frame.panel, icon, mw, mh, viewport, min_edge);
+                assert!(
+                    r.x >= 0. && r.y >= 0. && r.right() <= viewport.w && r.bottom() <= viewport.h
+                );
+                match direction {
+                    Direction::Bottom => {
+                        assert!((r.x + arrow - (icon.x + icon.w / 2.)).abs() < 0.001);
+                        assert!(r.bottom() <= frame.panel.y.min(icon.y) - MENU_GAP + 0.001);
+                    }
+                    Direction::Left => {
+                        assert!((r.y + arrow - (icon.y + icon.h / 2.)).abs() < 0.001);
+                        assert!(r.x >= frame.panel.right().max(icon.right()) + MENU_GAP - 0.001);
+                    }
+                    Direction::Right => {
+                        assert!((r.y + arrow - (icon.y + icon.h / 2.)).abs() < 0.001);
+                        assert!(r.right() <= frame.panel.x.min(icon.x) - MENU_GAP + 0.001);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn menu_requires_same_semantic_press_and_consumes_once() {
         let mut press = Some((1, Choice::TrashOpen));
         assert!(!consume_menu_press(&mut press, 2, &Choice::TrashConfirm));
