@@ -34,8 +34,8 @@ use lawn_toolkit::{
         appearance::AppearanceWatcher,
         bubble_shape::{BubbleShape, Edge},
         icon::reload_theme_icons,
-        label::Label,
         theme::Theme,
+        tooltip::TooltipContent,
     },
 };
 use std::{
@@ -1512,7 +1512,8 @@ impl Render for NativeDock {
                     }),
                 );
             if self.menu.is_none() {
-                hit = hit.tooltip(move |_, cx| cx.new(|_| DockTooltip(label.clone())).into());
+                hit =
+                    hit.tooltip(move |_, cx| cx.new(|_| TooltipContent::new(label.clone())).into());
             }
             root = root.child(hit);
         }
@@ -1601,18 +1602,6 @@ impl Render for NativeDock {
             }
         }))
         .into_any_element()
-    }
-}
-struct DockTooltip(String);
-impl Render for DockTooltip {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::current(cx).clone();
-        div()
-            .px(px((theme.large_spacing * 0.75) as f32))
-            .py(px((theme.large_spacing * 0.5) as f32))
-            .rounded(px(theme.medium_radius as f32))
-            .bg(gpui::Rgba::from(theme.second_background))
-            .child(Label::new(&self.0).element(w, cx))
     }
 }
 #[cfg(test)]

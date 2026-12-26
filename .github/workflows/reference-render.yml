@@ -98,7 +98,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: os-medusa/lawn-toolkit
-          ref: 9e2d0205f2badf41cc1e26e2625b0b4f568cca46
+          ref: 2fb00135b617438773b1311426ea1bd83b1b1967
           path: deps/lawn-toolkit
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
