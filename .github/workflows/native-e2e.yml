@@ -2,7 +2,7 @@ name: Native Dock integration
 on:
   workflow_dispatch:
   push:
-    branches: [main, popup/gpui-base]
+    branches: [main, popup/gpui-base, components/gpui-base]
     paths:
       - '.github/workflows/native-e2e.yml'
       - 'ci/native-e2e/**'
@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   dock-wayland:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/popup/gpui-base'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/popup/gpui-base' || github.ref == 'refs/heads/components/gpui-base'
     runs-on: ubuntu-latest
     container: debian:trixie-slim
     timeout-minutes: 50

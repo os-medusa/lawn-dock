@@ -54,6 +54,11 @@ icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -qui
 grep -F vulkan_lvp "$icd"
 {
   printf 'Dock source: '; git -C "$DOCK_SOURCE" rev-parse HEAD
+  printf 'Dock source tree: '; git -C "$DOCK_SOURCE" rev-parse 'HEAD^{tree}'
+  printf 'Dock Toolkit: '; git -C "$DOCK_SOURCE/deps/lawn-toolkit" rev-parse HEAD
+  printf 'Dock Toolkit tree: '; git -C "$DOCK_SOURCE/deps/lawn-toolkit" rev-parse 'HEAD^{tree}'
+  printf 'Dock Framework: '; git -C "$DOCK_SOURCE/deps/lawn-framework" rev-parse HEAD
+  sha256sum "$DOCK_SOURCE/Cargo.lock"
   printf 'Compositor source: '; git -C "$COMPOSITOR_SOURCE" rev-parse HEAD
   printf 'Compositor Toolkit: '; git -C "$LAWN_TOOLKIT_CHECKOUT" rev-parse HEAD
   rustc --version
