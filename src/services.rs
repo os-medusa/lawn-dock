@@ -2,7 +2,10 @@
 //! Toolkit's native loop waits on inotify, timers and completion descriptors.
 //! Its non-Send service objects stay on that thread; GPUI receives snapshots.
 use async_channel::{Receiver, Sender};
-use lawn_dock::{Catalog, Pins, catalog};
+use lawn_dock::{
+    Catalog, Pins, catalog,
+    preferences::{self, DockPrefs},
+};
 use lawn_files::trash_monitor::TrashMonitor;
 use lawn_toolkit::base::{
     event_loop::{EventLoop, LoopHandle},
@@ -21,6 +24,7 @@ pub enum Update {
     Catalog(Catalog),
     Pins(Pins),
     Trash(bool),
+    Preferences(DockPrefs),
     Error(String),
 }
 fn report(out: &Sender<Update>, event: Update) {
@@ -58,9 +62,28 @@ impl Services {
                 let _catalog = registry.changed.connect({
                     let reg = Rc::downgrade(&registry);
                     let out = out.clone();
+                    let path = path.clone();
+                    let seeded = std::cell::Cell::new(false);
                     move |()| {
                         if let Some(reg) = reg.upgrade() {
-                            report(&out, Update::Catalog(Catalog::from_registry(&reg)));
+                            let catalog = Catalog::from_registry(&reg);
+                            if !seeded.replace(true) {
+                                let defaults =
+                                    preferences::source_pins(&preferences::shell_config())
+                                        .into_iter()
+                                        .filter(|id| {
+                                            catalog.get(id).is_some()
+                                                || lawn_dock::is_package_pin(id)
+                                                    && std::path::Path::new(id).is_file()
+                                        });
+                                match Pins::seed_if_absent(&path, defaults) {
+                                    Ok(pins) => report(&out, Update::Pins(pins)),
+                                    Err(err) => {
+                                        report(&out, Update::Error(format!("Initial pins: {err}")))
+                                    }
+                                }
+                            }
+                            report(&out, Update::Catalog(catalog));
                         }
                     }
                 });
@@ -86,6 +109,14 @@ impl Services {
                     };
                 // Watch installed before reading the initial value, so no update is lost.
                 load_pins();
+                let shell_path = preferences::shell_config();
+                let load_prefs = {
+                    let out = out.clone();
+                    let shell_path = shell_path.clone();
+                    move || report(&out, Update::Preferences(DockPrefs::read(&shell_path)))
+                };
+                let _prefs_watch = FileWatch::file(&ev, &shell_path, load_prefs.clone()).ok();
+                load_prefs();
                 let monitor = TrashMonitor::new(&ev);
                 let _trash = monitor.empty_changed.connect({
                     let monitor = Rc::downgrade(&monitor);

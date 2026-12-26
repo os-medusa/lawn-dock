@@ -2,14 +2,17 @@
 name = "lawn-dock"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "MIT AND BSD-3-Clause AND Apache-2.0"
 publish = false
 description = "Standalone application dock for Lawn"
 
 [features]
-default = ["gui"]
+default = ["gui", "native-tasks"]
 gui = ["dep:gpui", "dep:gpui_platform", "files", "lawn-toolkit/gpui-fast"]
 files = ["dep:lawn-files"]
+compositor-protocols = ["dep:wayland-client", "dep:wayland-backend", "dep:wayland-scanner", "dep:wayland-protocols", "dep:bitflags"]
+native-tasks = ["gui", "compositor-protocols", "dep:gpui_platform_linux", "dep:raw-window-handle"]
+visual-capture = ["gui", "gpui/test-support", "gpui_platform/headless-renderer", "gpui_platform/text-system", "dep:image"]
 
 [dependencies]
 gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false, optional = true }
@@ -18,3 +21,20 @@ gpui_platform = { package = "gpui-fast-platform", version = "=0.1.24", default-f
 lawn-toolkit = { path = "deps/lawn-toolkit", default-features = false, features = ["dbus"] }
 lawn-files = { path = "deps/lawn-framework/files", optional = true }
 async-channel = "=2.5.0"
+
+gpui_platform_linux = { package = "gpui-fast-linux", version = "=0.1.24", default-features = false, features = ["wayland"], optional = true }
+raw-window-handle = { version = "=0.6.2", optional = true }
+wayland-client = { version = "=0.31.15", optional = true }
+wayland-backend = { version = "=0.3.17", optional = true }
+wayland-scanner = { version = "=0.31.11", optional = true }
+wayland-protocols = { version = "=0.32.13", features = ["client", "staging"], optional = true }
+bitflags = { version = "=2.13.2", optional = true }
+image = { version = "=0.25.10", default-features = false, optional = true }
+
+[patch.crates-io]
+gpui-fast-linux = { path = "deps/gpui-fast-linux" }
+
+[[example]]
+name = "visual-capture"
+path = "examples/visual-capture.rs"
+required-features = ["visual-capture"]

@@ -9,6 +9,7 @@ pub const APP_ID: &str = "ru.medusium.lawn.Dock";
 pub mod catalog;
 pub mod material;
 pub mod preferences;
+pub mod presentation;
 pub use catalog::{Application, Catalog, application_id};
 fn absolute_env(name: &str) -> Option<PathBuf> {
     env::var_os(name)
@@ -302,4 +303,5 @@ mod seed_tests {
     }
 }
 
-pub mod presentation;
+#[cfg(feature = "compositor-protocols")]
+pub mod compositor_tasks;

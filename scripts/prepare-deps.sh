@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The two exact private source trees remain ignored build inputs, never vendored.
+# The two exact source trees remain ignored build inputs, never vendored.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 framework=65c0f0d0b60c8a990d07ce1803e318060ead1ae1
@@ -33,3 +33,5 @@ if p.read_text() not in (original,prepared):
     raise SystemExit("Refusing unrelated Framework Cargo.toml edits")
 p.write_text(prepared)
 PY
+
+bash scripts/prepare-gpui-native.sh

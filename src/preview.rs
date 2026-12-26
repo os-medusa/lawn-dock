@@ -189,6 +189,7 @@ impl Preview {
                 }
             }
             Update::Trash(full) => self.trash_full = full,
+            Update::Preferences(_) => {}
             Update::Error(err) => self.status = err,
         }
     }

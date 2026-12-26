@@ -2,6 +2,18 @@
 use lawn_dock::{APP_ID, Catalog, Pins, config_path, launch};
 use std::{env, io};
 
+#[cfg(feature = "native-tasks")]
+mod dock_layout;
+#[cfg(feature = "native-tasks")]
+mod dock_menu;
+#[cfg(feature = "native-tasks")]
+mod dock_view;
+#[cfg(feature = "native-tasks")]
+mod launchpad;
+#[cfg(feature = "native-tasks")]
+mod native_dock;
+#[cfg(feature = "native-tasks")]
+mod presentation_gate;
 #[cfg(feature = "gui")]
 mod preview;
 #[cfg(feature = "gui")]
@@ -83,11 +95,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         [] | [_] if args.is_empty() || args == ["--dock"] || args == ["--preview"] => {
             #[cfg(feature = "gui")]
-            preview::run(
-                Pins::load(&config_path()?)?,
-                config_path()?,
-                args != ["--preview"],
-            );
+            {
+                let pins = Pins::load(&config_path()?)?;
+                let path = config_path()?;
+                if args == ["--preview"] {
+                    preview::run(pins, path, false);
+                } else {
+                    #[cfg(feature = "native-tasks")]
+                    native_dock::run(pins, path);
+                    #[cfg(not(feature = "native-tasks"))]
+                    return Err(io::Error::other(
+                        "Native task support is not built; use --preview",
+                    )
+                    .into());
+                }
+            }
             #[cfg(not(feature = "gui"))]
             return Err(io::Error::other("Built without GUI support").into());
         }

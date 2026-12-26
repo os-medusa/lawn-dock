@@ -7,46 +7,35 @@ processes to guess running applications.
 
 ## Current functionality
 
-- Shared Lawn Toolkit ApplicationRegistry and DesktopEntry discovery, including
-  filesystem change notifications and XDG desktop visibility. The registry
-  handles legacy Cutefish `.app` directories through their registered handler.
-  Normal desktop launch requests use GIO without interpreting Exec in a shell.
-- Ordered, atomic pins under `$XDG_CONFIG_HOME/lawn-dock/pins`; all writers lock
-  the same separate file. A local file-change subscription applies edits from
-  either window or CLI without restarting. Right-click a pin for open, unpin,
-  move left/right; use the + icon for the pin manager.
-- Shared Toolkit theme lookup and raster loader at output scale, Toolkit
-  read-only AppearanceWatcher for system palette and icon theme, and hover
-  motion which requests frames only during its short transition (respects
-  GPUI reduced-motion preference).
-- Shared Lawn Framework TrashMonitor reports nonempty trash from native
-  filesystem watches; open via Cutefish FileManager D-Bus (or system URI handler if absent), empty via the real
-  TrashStore only after an explicit permanent-delete confirmation. File
-  work happens off the GPUI thread; no host trash is touched by tests.
-- One bottom-anchored native strip on the selected primary display.
-  Initial extent is clamped to available logical width; icons scroll when
-  crowded. Context actions stay inside the reserved strip. Rich floating
-  menus, monitor hotplug, auto-hide and dynamic exclusive zones require
-  further compositor integration.
+- Cutefish-derived original Dock layout, floating/docked geometry, left/bottom/right
+  anchors, light/dark glass material, icon magnification, keyed motion, launch
+  bounce, running dots and source menu shape. Original assets and notices are
+  retained in assets/ and LICENSES/.
+- Shared Toolkit application registry, icon lookup, read-only appearance and
+  native filesystem watchers; shared Framework trash operations. Ordered
+  atomic pins and CLI edits remain compatible. Launches use real GIO requests;
+  no shell interpretation of desktop Exec. Explicit regular .bundle pins
+  delegate through the host MIME association, not a second package parser.
+- Supervised native Lawn task inventory and activation/minimize/restore/close
+  with actual opaque task identities and native one-use press authority.
+  Ordinary unsupported sessions do not fabricate running windows.
+- Actual same-layer task menus and input region; native compositor glass where
+  authorized. Source rest reservation stays independent of animated geometry.
+- Existing Launchpad service, or an ordinary catalog-backed fallback with
+  native search and real pin interactions. Trash uses actual service or URI
+  handler, with explicit permanent deletion confirmation.
+- Event-driven state and animation only while moving.
 
-No live foreign task controls, active-window markers, minimized thumbnails
-or production compositor integration are claimed. Modern Medusium
-`.bundle` packages are distinct from the legacy `.app` directory format:
-the selected shared Toolkit registry does not yet discover their format.
-A user can explicitly pin a local regular package file with
-`--pin-bundle /absolute/path/App.bundle`; clicking it delegates to the
-system MIME association (`gio open`, intended handler application/vnd.bundle.package).
-The dock does not register MIME types, guess a handler, or inspect a package.
-Installed ordinary desktop entries, including an installed Bundle-provided
-launcher, work through the same desktop-entry launch route. The dock never
-executes a package payload directly or parses a second package format.
+For current compositor-owned limitations (dynamic reveal, application menus,
+minimized capture and workarea), see the compositor contract. The source
+reference workflow compares real original C++ and Rust GPUI rendering at
+1x/1.5x/2x; compositor glass pixels are not represented by a client-only capture.
 
 ## Build
 
-Requires authenticated read access to the private Toolkit and Framework
-repositories. `scripts/prepare-deps.sh` checks out the same exact versions as
+The exact Toolkit and Framework source dependencies are public. `scripts/prepare-deps.sh` checks out the same exact versions as
 Lawn Panel and rewrites only the copied Framework workspace manifest's
-Toolkit source to the sibling checkout. Private code is not vendored.
+Toolkit source to the sibling checkout. The pinned official GPUI Fast 0.1.24 Linux crate is prepared from its authenticated archive and narrow native Wayland patch; dependency source is not vendored.
 Use Rust 1.101.0, native GPUI/Wayland, ICU and GIO dependencies.
 
 ```sh
@@ -70,9 +59,11 @@ compositor without layer shell. Lawn's native session must implement the
 actual physical monitor/seat behaviour and live desktop services require a
 real Wayland session; isolated service and CLI tests do not establish them.
 
-CI preflight verifies formatting; full compilation/testing needs the
-`LAWN_DEPENDENCIES_READ_TOKEN` repository secret scoped to Contents: read
-for both private dependencies. No credentials or private sources are stored.
+CI checks the exact public dependency pins, formatting, source tests and native compilation. No credentials are stored.
 
 MIT. Shared dependencies keep their own licenses. Cutefish compositor dock
 was reviewed for behaviour only; no original source copied.
+
+The narrow GPUI Fast Linux patch modifies the upstream Wayland platform/host
+extension files from the exact official 0.1.24 crate, retaining its source
+headers. Its original Apache-2.0 license is in LICENSES/GPUI-Apache-2.0.txt.
