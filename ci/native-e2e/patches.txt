@@ -1,2 +1,1 @@
-idle-supervised-revocation.patch
 actual-dock-subprocess.patch

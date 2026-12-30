@@ -6,7 +6,7 @@ set -euo pipefail
 fixture="$DOCK_SOURCE/ci/native-e2e"
 mkdir -p "$EVIDENCE_DIR"
 [[ "$(git -C "$COMPOSITOR_SOURCE" rev-parse HEAD)" == "$LAWN_COMPOSITOR_REV" ]]
-[[ "$(git -C "$COMPOSITOR_SOURCE" rev-parse HEAD^{tree})" == 77d95f28c91b1347241f062ed73600eff0af132e ]]
+[[ "$(git -C "$COMPOSITOR_SOURCE" rev-parse HEAD^{tree})" == 45eb80815e901617856f33a1dea3e5980858a0f3 ]]
 [[ "$(git -C "$LAWN_TOOLKIT_CHECKOUT" rev-parse HEAD)" == "$LAWN_COMPOSITOR_TOOLKIT_REV" ]]
 [[ "$(git -C "$LAWN_TOOLKIT_CHECKOUT" rev-parse HEAD^{tree})" == 5832c79c7e534a72a787861ed41cee32886835b0 ]]
 git -C "$COMPOSITOR_SOURCE" diff --quiet HEAD --
@@ -14,7 +14,7 @@ git -C "$COMPOSITOR_SOURCE" diff --quiet HEAD --
   cd "$fixture"
   sha256sum --check patches.sha256
 )
-# These are local compatibility + fixture patches applied only in the
+# These are local fixture patches applied only in the
 # exact pinned disposable compositor checkout; never an upstream write.
 while IFS= read -r patch; do
   [[ "$patch" =~ ^[[:alnum:]_.-]+\.patch$ ]]

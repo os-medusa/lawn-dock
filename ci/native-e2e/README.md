@@ -2,11 +2,11 @@
 
 The actual production `lawn-dock --dock` is built from the Dock source under
 test. The fixture uses the exact public compositor commit
-`ea549f9b44c1774728876da82c3249c24222059e` and its original pinned Toolkit.
-The checked/hash-pinned patches are applied **only** inside its disposable
-test checkout. The small existing socket-retirement compatibility prerequisite
-was independently verified by the Panel lane; the new Dock test adds no
-production authority, headless privilege bypass, or compositor code publication.
+`66a015de5e97ff63e3577bf3b5e6884c57a27f86` and its original pinned Toolkit.
+The checked/hash-pinned subprocess fixture is applied **only** inside its
+disposable test checkout. Socket retirement and its four regression tests
+are already upstream. The fixture adds no production authority or compositor
+code publication.
 Original compositor and Chromium BSD notices remain attached.
 
 The hosted CPU lavapipe lane drops process capabilities and uses a private
