@@ -68,13 +68,21 @@ impl OverviewState {
         let Some(layer) = layer else {
             return false;
         };
+        if !layer.role.is_alive() {
+            return false;
+        }
+        self.apply_role(layer.role.id(), layer.surface)
+    }
+
+    #[cfg(any(test, feature = "native-tasks"))]
+    pub(super) fn apply_role(&mut self, role: ObjectId, surface: WlSurface) -> bool {
         let Some((_, manager)) = &self.manager else {
             return false;
         };
-        if !manager.is_alive() || !layer.surface.is_alive() || !layer.role.is_alive() {
+        if !manager.is_alive() || !surface.is_alive() {
             return false;
         }
-        let key = (layer.role.id(), layer.surface, self.desired);
+        let key = (role, surface, self.desired);
         if self.applied.as_ref() == Some(&key) {
             return false;
         }

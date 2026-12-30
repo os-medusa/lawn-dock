@@ -207,8 +207,7 @@ impl NativeDock {
         pins: Pins,
         path: PathBuf,
         prefs: DockPrefs,
-        cross: i32,
-        zone: i32,
+        (cross, zone): (i32, i32),
         output_owner: Rc<DockOutputOwner>,
     ) -> Self {
         let services = Services::start(path.clone());
@@ -1123,15 +1122,14 @@ impl NativeDock {
         }
         match choice {
             Choice::CloseGroup(members) => {
-                if let Some(id) = members.first().copied() {
-                    if self
+                if let Some(id) = members.first().copied()
+                    && self
                         .session
                         .as_ref()
                         .and_then(|s| s.request_with_members(w, id, Action::CloseGroup, &members))
                         .is_none()
-                    {
-                        self.error = Some(tr("Window action unavailable"));
-                    }
+                {
+                    self.error = Some(tr("Window action unavailable"));
                 }
                 self.close_menu(cx);
             }

@@ -152,7 +152,7 @@ impl DockOutputOwner {
                 .set(Some(window.window_handle().window_id()));
             *view_owner.connection.borrow_mut() =
                 gpui_platform_linux::native_wayland_window(window).and_then(|w| w.connection());
-            cx.new(|cx| NativeDock::new(window, cx, pins, path, prefs, cross, zone, view_owner))
+            cx.new(|cx| NativeDock::new(window, cx, pins, path, prefs, (cross, zone), view_owner))
         });
         let owner = self.clone();
         cx.spawn(async move |cx: &mut gpui::AsyncApp| {

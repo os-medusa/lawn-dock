@@ -1502,6 +1502,97 @@ mod tests {
     }
 
     #[test]
+    fn overview_declares_once_per_role_preference_and_unique_manager() {
+        use crate::preferences::OverviewBehavior;
+        let mut f = Fixture::new(false);
+        let surface = f.surface();
+        let next_surface = f.surface();
+        // The fixture uses real wire object identities; GPUI's configured
+        // layer-role admission is exercised separately by its native adapter.
+        let role = surface.id();
+        assert!(
+            !f.wire
+                .state
+                .overview
+                .apply_role(role.clone(), surface.clone())
+        );
+        f.send(&[global(
+            f.registry,
+            14,
+            overview_wire::OverviewManager::interface().name,
+        )]);
+        let manager = f.bind(14);
+        assert!(
+            f.wire
+                .state
+                .overview
+                .apply_role(role.clone(), surface.clone())
+        );
+        assert!(
+            !f.wire
+                .state
+                .overview
+                .apply_role(role.clone(), surface.clone())
+        );
+        assert!(f.wire.flush());
+        let r = f.req(manager, 1);
+        assert_eq!((r.arg(0), r.arg(1)), (surface.id().protocol_id(), 0));
+        f.no_requests();
+
+        f.wire.state.overview.desired = OverviewBehavior::Hide;
+        assert!(
+            f.wire
+                .state
+                .overview
+                .apply_role(role.clone(), surface.clone())
+        );
+        assert!(f.wire.flush());
+        let r = f.req(manager, 1);
+        assert_eq!((r.arg(0), r.arg(1)), (surface.id().protocol_id(), 1));
+
+        // A replacement role gets the same preference, even with the same
+        // surface identity. No changes to task inventory are implied.
+        let replacement_role = next_surface.id();
+        assert!(
+            f.wire
+                .state
+                .overview
+                .apply_role(replacement_role.clone(), surface.clone())
+        );
+        assert!(f.wire.flush());
+        let r = f.req(manager, 1);
+        assert_eq!((r.arg(0), r.arg(1)), (surface.id().protocol_id(), 1));
+
+        // Ambiguous manager globals retire the prior declaration rather than
+        // picking an arbitrary one. Reappearance reapplies the desired value.
+        f.send(&[global(
+            f.registry,
+            15,
+            overview_wire::OverviewManager::interface().name,
+        )]);
+        f.req(manager, 0);
+        assert!(
+            !f.wire
+                .state
+                .overview
+                .apply_role(replacement_role.clone(), surface.clone())
+        );
+        f.send(&[event(f.registry, 1, &words(&[14]))]);
+        let replacement_manager = f.bind(15);
+        assert!(
+            f.wire
+                .state
+                .overview
+                .apply_role(replacement_role, surface.clone())
+        );
+        assert!(f.wire.flush());
+        let r = f.req(replacement_manager, 1);
+        assert_eq!((r.arg(0), r.arg(1)), (surface.id().protocol_id(), 1));
+        assert_eq!(f.wire.state.snapshot().admission, Admission::Unsupported);
+        f.no_requests();
+    }
+
+    #[test]
     fn ordinary_connection_never_enumerates_foreign_handles_without_private_manager() {
         let mut f = Fixture::new(false);
         assert_eq!(f.wire.state.snapshot().admission, Admission::Unsupported);

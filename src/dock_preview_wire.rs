@@ -131,7 +131,9 @@ impl Dispatch<Preview, TaskId> for WireState {
                     return;
                 }
                 let argb = bytes
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|v| u32::from_be_bytes([v[3], v[0], v[1], v[2]]))
                     .collect();
                 *image = Some(Arc::new(TaskPreview {
