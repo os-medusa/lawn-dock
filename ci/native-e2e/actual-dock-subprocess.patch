@@ -1,8 +1,8 @@
 diff --git a/src/wayland/protocols/toplevel_task.rs b/src/wayland/protocols/toplevel_task.rs
-index f34265d..bed8903 100644
+index b5efa79..f003eab 100644
 --- a/src/wayland/protocols/toplevel_task.rs
 +++ b/src/wayland/protocols/toplevel_task.rs
-@@ -482,3 +482,696 @@ impl Dispatch<task::LawnToplevelTaskV1, u64> for ProtocolState {
+@@ -609,3 +609,711 @@ impl Dispatch<task::LawnToplevelTaskV1, u64> for ProtocolState {
          }
      }
  }
@@ -128,20 +128,16 @@ index f34265d..bed8903 100644
 +            )
 +            .unwrap();
 +        }
-+        let config = private.0.join("config/lawn-dock");
-+        fs::create_dir(&config).unwrap();
-+        fs::write(
-+            config.join("pins"),
-+            "fixture-a.desktop\nfixture-b.desktop\n",
-+        )
-+        .unwrap();
-+        let shell_config = private.0.join("config/cutefish");
-+        fs::create_dir(&shell_config).unwrap();
-+        fs::write(
-+            shell_config.join("shell.conf"),
-+            "[Dock]\nIconSize=54\nDirection=1\nStyle=0\nVisibility=0\nEdgeMargins=10\nMagnifiedIconSize=0\n",
-+        )
-+        .unwrap();
++        let config_dir = private.0.join("config/medusium");
++        fs::create_dir(&config_dir).unwrap();
++        let config = config_dir.join("ru.medusium.lawn.Dock.toml");
++        let initial_config = concat!(
++            "pinned = [\"fixture-a.desktop\", \"fixture-b.desktop\"]\n",
++            "[dock]\nicon_size = 54\ndirection = \"bottom\"\nstyle = \"floating\"\n",
++            "visibility = \"always-show\"\nedge_margins = 10\nmagnified_icon_size = 0\n",
++            "minimized_area = true\n",
++        );
++        fs::write(&config, initial_config).unwrap();
 +
 +        let main = MainLoop::new().unwrap();
 +        let ev = main.event_loop();
@@ -459,18 +455,34 @@ index f34265d..bed8903 100644
 +                        .is_some_and(|snapshot| snapshot.flags & 2 != 0)
 +            })
 +        };
-+        // Read actual committed input-region bounds. Source 54px icon, 16px
-+        // padding/gap, then Apps and the two exact pinned task groups.
++        // Three application cells, 24px divider, Trash and 16px edge padding
++        // give 320px. The separate minimized slot adds one 70px cell. Wait
++        // for the committed geometry, not just the first post-minimize frame.
++        let wait_strip = |stage: &str, width: i32| {
++            until(stage, &|| {
++                layer().is_some_and(|(_, id, region)| {
++                    id == surface && region.bounding_rect().width() == width
++                }) && shell.compositor.read(|tree| {
++                    tree.surface(surface).is_some_and(|s| {
++                        s.committed_frame_callback_count() == 0
++                            && s.in_flight_frame_callback_count() == 0
++                    })
++                })
++            });
++        };
 +        // Click actual icon locations through the production InputManager
-+        // physical owner, never forge a Wayland serial or call the task handler.
-+        // WM visibility changes synthesize motion from this same position;
-+        // bypassing that owner with Seat-only injection creates false leaves.
-+        let icon_point = |slot: i32| {
++        // physical owner, never invent a Wayland serial or call the task handler.
++        // Slot 3 is the lone minimized item after the divider, not Trash.
++        let icon_point = |slot: i32, width: i32| {
 +            let (window, _, input_region) = layer().expect("actual mapped Dock layer");
 +            let bounds = window.bounds();
 +            let region = input_region.bounding_rect();
-+            assert_eq!(region.width(), 320);
-+            let point = Point::new(region.x() + 16 + 27 + 70 * slot, region.y() + 16 + 27);
++            assert_eq!(region.width(), width);
++            let divider = if slot == 3 { 24 } else { 0 };
++            let point = Point::new(
++                region.x() + 16 + 27 + 70 * slot + divider,
++                region.y() + 16 + 27,
++            );
 +            assert!(
 +                input_region.contains(point),
 +                "actual Dock input target outside strip"
@@ -480,8 +492,8 @@ index f34265d..bed8903 100644
 +                f64::from(bounds.y() + point.y),
 +            )
 +        };
-+        let move_to = |slot: i32, stamp: i64| {
-+            let absolute = icon_point(slot);
++        let move_to = |slot: i32, width: i32, stamp: i64| {
++            let absolute = icon_point(slot, width);
 +            if shell.input.pointer_position() != absolute {
 +                let previous = commits.0.get();
 +                shell
@@ -504,8 +516,8 @@ index f34265d..bed8903 100644
 +            assert_eq!(shell.seat.pointer_location(), absolute);
 +            absolute
 +        };
-+        let click = |slot: i32, stamp: i64| {
-+            let absolute = move_to(slot, stamp);
++        let click = |slot: i32, width: i32, stamp: i64| {
++            let absolute = move_to(slot, width, stamp);
 +            let previous = commits.0.get();
 +            shell
 +                .compositor
@@ -533,7 +545,7 @@ index f34265d..bed8903 100644
 +                .unwrap();
 +        };
 +        assert!(b.is_active());
-+        click(1, 100000);
++        click(1, 320, 100000);
 +        until(
 +            "actual fresh-pointer activation of first pinned task",
 +            &|| a.is_active(),
@@ -549,12 +561,14 @@ index f34265d..bed8903 100644
 +            "second task minimized Dock buffer presented",
 +            commits.0.get(),
 +        );
-+        click(2, 200000);
++        wait_strip("committed separate minimized slot for B", 390);
++        click(3, 390, 200000);
 +        until(
 +            "actual fresh-pointer restore and activation of minimized task",
 +            &|| b.is_active() && b.state_type() != WindowStateType::Minimized,
 +        );
 +        assert!(!a.is_active());
++        wait_strip("minimized slot retired after B restore", 320);
 +        shell.compositor.mutate(|tree| a.minimize(tree)).unwrap();
 +        until("actual first task minimized wire snapshot", &|| {
 +            is_minimized_on_wire(a.id())
@@ -563,6 +577,7 @@ index f34265d..bed8903 100644
 +            "first task minimized Dock buffer presented",
 +            commits.0.get(),
 +        );
++        wait_strip("committed separate minimized slot for A", 390);
 +        let old_task_ids = owner
 +            .tasks
 +            .tasks
@@ -573,7 +588,7 @@ index f34265d..bed8903 100644
 +        // Real press on the now-minimized A pin, but no release. Attempt
 +        // to complete that local gesture after revocation and a fresh task
 +        // epoch. It must not become a new authorized activation or launch.
-+        let held = move_to(1, 250000);
++        let held = move_to(1, 390, 250000);
 +        let before_hold = commits.0.get();
 +        shell
 +            .compositor
@@ -617,7 +632,7 @@ index f34265d..bed8903 100644
 +                        .keys()
 +                        .all(|id| !old_task_ids.contains(id))
 +                    && layer().is_some_and(|(_, _, region)| {
-+                        !region.is_empty() && region.bounding_rect().width() == 320
++                        !region.is_empty() && region.bounding_rect().width() == 390
 +                    })
 +            },
 +        );
@@ -625,7 +640,7 @@ index f34265d..bed8903 100644
 +            "actual re-admitted input-strip buffer presented",
 +            before_readmission,
 +        );
-+        let released = icon_point(1);
++        let released = icon_point(1, 390);
 +        shell
 +            .compositor
 +            .mutate(|tree| {
@@ -648,14 +663,14 @@ index f34265d..bed8903 100644
 +            "stale Dock gesture launched a fixture application"
 +        );
 +        assert_eq!(
-+            fs::read_to_string(config.join("pins")).unwrap(),
-+            "fixture-a.desktop\nfixture-b.desktop\n",
-+            "stale Dock gesture changed the actual private pins"
++            fs::read_to_string(&config).unwrap(),
++            initial_config,
++            "stale Dock gesture changed the actual private configuration"
 +        );
 +        eprintln!(
 +            "supervised Dock E2E: pre-revocation press/post-readmission release did not restore, launch or change private pins"
 +        );
-+        click(1, 300000);
++        click(1, 390, 300000);
 +        until("fresh pointer restore after re-admission", &|| {
 +            a.is_active() && a.state_type() != WindowStateType::Minimized
 +        });
