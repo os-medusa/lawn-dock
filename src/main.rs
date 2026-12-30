@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-use lawn_dock::{APP_ID, Catalog, Pins, config_path, launch};
+use lawn_dock::{
+    APP_ID, Catalog, Pins, config_path, launch, material::MaterialPreset, preferences::DockPrefs,
+};
 use std::{env, io};
 
 #[cfg(feature = "native-tasks")]
@@ -32,12 +34,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     match args.as_slice() {
         [flag] if flag == "--version" => println!("{APP_ID} {}", env!("CARGO_PKG_VERSION")),
         [flag] if flag == "--help" => println!(
-            "Lawn Dock\n  --dock              open a native layer-shell launcher (default)\n  --preview           open an ordinary GPUI pin manager\n  --list              list launchable applications and Bundles\n  --pins              list persistent pins\n  --pin ID            pin an installed application\n  --pin-bundle PATH   pin an explicitly selected absolute .bundle file\n  --unpin ID          unpin an application\n  --move-left ID      move a pin left\n  --move-right ID     move a pin right\n  --launch ID         request application launch\n  --version"
+            "Lawn Dock\n  --dock              open a native layer-shell launcher (default)\n  --preview           open an ordinary GPUI pin manager\n  --list              list launchable applications and Bundles\n  --pins              list persistent pins\n  --material          show current material\n  --material NAME     choose glass, frosted, solid\n  --pin ID            pin an installed application\n  --pin-bundle PATH   pin an explicitly selected absolute .bundle file\n  --unpin ID          unpin an application\n  --move-left ID      move a pin left\n  --move-right ID     move a pin right\n  --launch ID         request application launch\n  --version"
         ),
         [flag] if flag == "--list" => {
             for (id, app) in Catalog::discover()?.applications() {
                 println!("{}\t{}", id, app.name.replace(['\r', '\n', '\t'], " "));
             }
+        }
+        [flag] if flag == "--material" => {
+            println!("{}", DockPrefs::load(&config_path()?)?.material.name());
+        }
+        [flag, name] if flag == "--material" => {
+            let material = MaterialPreset::parse(name).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Expected glass, frosted or solid",
+                )
+            })?;
+            DockPrefs::set_material(&config_path()?, material)?;
         }
         [flag] if flag == "--pins" => {
             for id in Pins::load(&config_path()?)?.ids() {

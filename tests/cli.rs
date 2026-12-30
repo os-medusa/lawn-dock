@@ -68,3 +68,44 @@ fn desktop_launch_and_pins_via_cli() {
     // Never ask a live MIME handler to execute or open the fixture.
     fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn material_selection_round_trips_and_preserves_pins_and_settings() {
+    let base = std::env::temp_dir().join(format!("lawn-dock-material-cli-{}", std::process::id()));
+    let path = base.join("medusium/ru.medusium.lawn.Dock.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original =
+        "# keep\npinned = [\"first.desktop\"]\n[dock]\nglass_tint = 0.25\noverview = \"hide\"\n";
+    fs::write(&path, original).unwrap();
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_lawn-dock"))
+            .args(args)
+            .env("XDG_CONFIG_HOME", &base)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(cli(&["--material"]).stdout, b"glass\n");
+    for material in ["frosted", "solid", "glass"] {
+        assert!(cli(&["--material", material]).status.success());
+        assert_eq!(
+            cli(&["--material"]).stdout,
+            format!("{material}\n").as_bytes()
+        );
+        assert_eq!(cli(&["--pins"]).stdout, b"first.desktop\n");
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains(original));
+        assert!(saved.contains(&format!("material = \"{material}\"")));
+        let saved_before = fs::read(&path).unwrap();
+        assert!(!cli(&["--material", "invalid"]).status.success());
+        assert_eq!(fs::read(&path).unwrap(), saved_before);
+    }
+    assert!(cli(&["--unpin", "first.desktop"]).status.success());
+    assert_eq!(cli(&["--material"]).stdout, b"glass\n");
+    assert!(cli(&["--pins"]).stdout.is_empty());
+    fs::write(&path, "[dock]\nmaterial = \"invalid\"\n").unwrap();
+    assert!(!cli(&["--material"]).status.success());
+    fs::write(&path, "dock = 1\n").unwrap();
+    assert!(!cli(&["--material", "solid"]).status.success());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "dock = 1\n");
+    fs::remove_dir_all(base).unwrap();
+}

@@ -3,6 +3,40 @@
 //! Original b9331fe DockWindow::glass default FishUI material numerical curves.
 //! Uses Toolkit's actual GlassMaterial, not a client blur/capture renderer.
 use lawn_toolkit::ui::glass_material::GlassMaterial;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MaterialPreset {
+    #[default]
+    Glass,
+    Frosted,
+    Solid,
+}
+impl MaterialPreset {
+    pub const ALL: [Self; 3] = [Self::Glass, Self::Frosted, Self::Solid];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Glass => "glass",
+            Self::Frosted => "frosted",
+            Self::Solid => "solid",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|preset| preset.name() == name)
+    }
+
+    /// Solid has no compositor backdrop. Glass preserves the original tint
+    /// curve; frosted uses its soft, non-refracting end of the material range.
+    pub fn backdrop(self, dark: bool, tint: f64) -> Option<GlassMaterial> {
+        match self {
+            Self::Glass => Some(glass(dark, tint)),
+            Self::Frosted => Some(glass(dark, 1.)),
+            Self::Solid => None,
+        }
+    }
+}
+
 const PACE: [f64; 21] = [
     0., 0.048, 0.116, 0.174, 0.249, 0.314, 0.361, 0.398, 0.435, 0.469, 0.5, 0.587, 0.63, 0.666,
     0.701, 0.739, 0.781, 0.827, 0.879, 0.931, 1.,
@@ -80,6 +114,32 @@ pub fn glass(dark: bool, tint: f64) -> GlassMaterial {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preset_materials_keep_the_original_default_and_distinct_rendering() {
+        for dark in [false, true] {
+            for tint in [0., 0.5, 1.] {
+                assert_eq!(
+                    MaterialPreset::default().backdrop(dark, tint),
+                    Some(glass(dark, tint))
+                );
+                let frost = MaterialPreset::Frosted.backdrop(dark, tint).unwrap();
+                assert_eq!(
+                    (frost.blur_sigma, frost.displacement, frost.chroma),
+                    (8., 0., 0.)
+                );
+                assert_eq!(MaterialPreset::Solid.backdrop(dark, tint), None);
+            }
+        }
+        assert_ne!(
+            MaterialPreset::Frosted.backdrop(true, 0.5),
+            MaterialPreset::Frosted.backdrop(false, 0.5)
+        );
+        for preset in MaterialPreset::ALL {
+            assert_eq!(MaterialPreset::parse(preset.name()), Some(preset));
+        }
+        assert_eq!(MaterialPreset::parse("unknown"), None);
+    }
+
     #[test]
     fn source_default_ramps() {
         let dark = glass(true, 0.5);

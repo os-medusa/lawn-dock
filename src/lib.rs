@@ -180,17 +180,7 @@ impl Pins {
     }
     /// All writers use one stable lock (the data file itself is replaced).
     pub fn edit(path: &Path, edit: impl FnOnce(&mut Self)) -> io::Result<Self> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        fs::create_dir_all(parent)?;
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .mode(0o600)
-            .open(parent.join("pins.lock"))?;
-        lock.lock()?;
+        let _lock = preferences::lock(path)?;
         let mut pins = Self::load(path)?;
         edit(&mut pins);
         pins.save(path)?;
@@ -199,17 +189,7 @@ impl Pins {
     /// First-start import under the same stable lock as CLI edits. An existing
     /// file (even an explicitly empty file) is authoritative and never reseeded.
     pub fn seed_if_absent(path: &Path, seed: impl IntoIterator<Item = String>) -> io::Result<Self> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        fs::create_dir_all(parent)?;
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .mode(0o600)
-            .open(parent.join("pins.lock"))?;
-        lock.lock()?;
+        let _lock = preferences::lock(path)?;
         let doc = preferences::document(path)?;
         if doc.contains_key("pinned") {
             return Self::load(path);
@@ -231,14 +211,6 @@ impl Pins {
         Ok(pins)
     }
     fn save(&self, path: &Path) -> io::Result<()> {
-        use std::{
-            io::Write,
-            os::unix::fs::OpenOptionsExt,
-            sync::atomic::{AtomicU64, Ordering},
-        };
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        fs::create_dir_all(parent)?;
         // Edit only our key, preserving unrelated settings, tables and comments.
         let mut doc = preferences::document(path)?;
         doc["pinned"] = toml_edit::value(
@@ -247,26 +219,7 @@ impl Pins {
                 .map(String::as_str)
                 .collect::<toml_edit::Array>(),
         );
-        let temp = parent.join(format!(
-            ".pins-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)?;
-        let result = (|| {
-            file.write_all(doc.to_string().as_bytes())?;
-            file.sync_all()?;
-            fs::rename(&temp, path)?;
-            fs::File::open(parent)?.sync_all()
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temp);
-        }
-        result
+        preferences::write_document(path, &doc)
     }
 }
 

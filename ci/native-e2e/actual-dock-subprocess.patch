@@ -1,8 +1,8 @@
 diff --git a/src/wayland/protocols/toplevel_task.rs b/src/wayland/protocols/toplevel_task.rs
-index b5efa79..f003eab 100644
+index b5efa79..5dbfca5 100644
 --- a/src/wayland/protocols/toplevel_task.rs
 +++ b/src/wayland/protocols/toplevel_task.rs
-@@ -609,3 +609,711 @@ impl Dispatch<task::LawnToplevelTaskV1, u64> for ProtocolState {
+@@ -609,3 +609,750 @@ impl Dispatch<task::LawnToplevelTaskV1, u64> for ProtocolState {
          }
      }
  }
@@ -135,7 +135,7 @@ index b5efa79..f003eab 100644
 +            "pinned = [\"fixture-a.desktop\", \"fixture-b.desktop\"]\n",
 +            "[dock]\nicon_size = 54\ndirection = \"bottom\"\nstyle = \"floating\"\n",
 +            "visibility = \"always-show\"\nedge_margins = 10\nmagnified_icon_size = 0\n",
-+            "minimized_area = true\n",
++            "minimized_area = true\nmaterial = \"glass\"\n",
 +        );
 +        fs::write(&config, initial_config).unwrap();
 +
@@ -441,6 +441,45 @@ index b5efa79..f003eab 100644
 +                commits.0.get()
 +            );
 +        };
++        let material_matches = |enabled: bool, blur: f32, displacement: f32| {
++            layer().is_some_and(|(_, id, _)| id == surface)
++                && shell.compositor.read(|tree| {
++                    tree.surface(surface).is_some_and(|s| {
++                        let glass = s.glass();
++                        glass.enabled == enabled
++                            && if enabled {
++                                !s.background_blur_rect().is_empty()
++                                    && glass.blur_sigma == blur
++                                    && glass.displacement == displacement
++                            } else {
++                                s.background_blur_rect().is_empty()
++                            }
++                    })
++                })
++        };
++        until("default compositor glass material", &|| {
++            material_matches(true, 1., 36.)
++        });
++        for (preset, enabled, blur, displacement) in [
++            ("frosted", true, 8., 0.),
++            ("solid", false, 0., 0.),
++            ("glass", true, 1., 36.),
++        ] {
++            let previous = commits.0.get();
++            let result = std::process::Command::new(&binary)
++                .args(["--material", preset])
++                .env("XDG_CONFIG_HOME", private.0.join("config"))
++                .output()
++                .unwrap();
++            assert!(result.status.success(), "material selection: {result:?}");
++            until(
++                &format!("committed {preset} on the same running Dock surface"),
++                &|| commits.0.get() > previous && material_matches(enabled, blur, displacement),
++            );
++            wait_presented("material change presented", previous);
++            assert_eq!(client().unwrap().id(), client_id);
++        }
++        assert_eq!(fs::read_to_string(&config).unwrap(), initial_config);
 +        let is_minimized_on_wire = |id: u64| {
 +            owner.tasks.tasks.borrow().values().any(|binding| {
 +                binding

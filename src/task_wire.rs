@@ -1820,6 +1820,74 @@ mod tests {
     }
 
     #[test]
+    fn material_presets_replace_and_clear_the_same_backdrop() {
+        use crate::material::MaterialPreset;
+        let mut f = Fixture::new(true);
+        f.admit();
+        f.initial_done();
+        let surface = f.surface();
+        let spec = |preset: MaterialPreset| {
+            preset.backdrop(true, 0.5).map(|material| BackdropSpec {
+                rect: BackdropRect {
+                    x: 20,
+                    y: 10,
+                    width: 500,
+                    height: 86,
+                },
+                radius: 28,
+                material,
+            })
+        };
+        for (preset, blur, displacement) in [
+            (MaterialPreset::Glass, 256, 36 * 256),
+            (MaterialPreset::Frosted, 8 * 256, 0),
+        ] {
+            assert!(f.wire.set_backdrop(
+                &surface,
+                (1000, 100),
+                true,
+                BackdropEdge::Bottom,
+                spec(preset)
+            ));
+            f.req(f.blur, 1);
+            let material = f.req(f.blur, 5);
+            assert_eq!((material.arg(1), material.arg(6)), (blur, displacement));
+            for opcode in [6, 7, 10, 11, 3] {
+                f.req(f.blur, opcode);
+            }
+        }
+        assert!(!f.wire.set_backdrop(
+            &surface,
+            (1000, 100),
+            true,
+            BackdropEdge::Bottom,
+            spec(MaterialPreset::Solid)
+        ));
+        for opcode in [4, 2] {
+            f.req(f.blur, opcode);
+        }
+        assert!(!f.wire.set_backdrop(
+            &surface,
+            (1000, 100),
+            true,
+            BackdropEdge::Bottom,
+            spec(MaterialPreset::Solid)
+        ));
+        f.no_requests();
+        assert!(f.wire.set_backdrop(
+            &surface,
+            (1000, 100),
+            true,
+            BackdropEdge::Bottom,
+            spec(MaterialPreset::Glass)
+        ));
+        for opcode in [1, 5, 6, 7, 10, 11, 3] {
+            f.req(f.blur, opcode);
+        }
+        f.no_requests();
+    }
+
+    #[test]
     fn docked_backdrop_extends_only_across_actual_screen_edge() {
         let mut f = Fixture::new(true);
         f.admit();

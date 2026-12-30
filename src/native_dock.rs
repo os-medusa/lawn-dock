@@ -20,6 +20,7 @@ use lawn_dock::{
         TaskWindow,
     },
     launch,
+    material::MaterialPreset,
     preferences::{self, DockPrefs},
     presentation::{self, Direction, DockMetrics, DockOptions, RectI, Reservation},
 };
@@ -63,6 +64,7 @@ enum Choice {
     AppPage(TaskId, u32, i32),
     Open(String),
     Pin(String, bool),
+    Material(MaterialPreset),
     TrashOpen,
     TrashEmpty,
     TrashConfirm,
@@ -619,7 +621,7 @@ impl NativeDock {
         consumed
     }
     fn select(&mut self, key: String, w: &Window, cx: &mut Context<Self>) {
-        if !self.interactive(w) || key == APPS_KEY {
+        if !self.interactive(w) {
             return;
         }
         if self.menu.as_ref().is_some_and(|m| m.key == key) {
@@ -947,6 +949,21 @@ impl NativeDock {
             }
             return rows;
         }
+        if m.key == APPS_KEY {
+            return MaterialPreset::ALL
+                .into_iter()
+                .map(|preset| {
+                    let label = match preset {
+                        MaterialPreset::Glass => tr("Glass"),
+                        MaterialPreset::Frosted => tr("Frosted glass"),
+                        MaterialPreset::Solid => tr("Solid"),
+                    };
+                    let mut row = MenuRow::item(preset.name(), label, Choice::Material(preset));
+                    row.checked = self.prefs.material == preset;
+                    row
+                })
+                .collect();
+        }
         if m.key == TRASH_KEY {
             if m.confirm {
                 return vec![
@@ -1165,6 +1182,14 @@ impl NativeDock {
                         cx,
                     );
                 }
+            }
+            Choice::Material(material) => {
+                self.close_menu(cx);
+                match DockPrefs::set_material(&self.path, material) {
+                    Ok(()) => self.prefs.material = material,
+                    Err(_) => self.error = Some(tr("Cannot save Dock preferences")),
+                }
+                cx.notify();
             }
             Choice::TrashOpen => {
                 self.close_menu(cx);
@@ -1679,23 +1704,28 @@ impl Render for NativeDock {
                 gate.stage_with_semantics(w, bounds, hit_tree);
             }
         }
-        let material =
-            lawn_dock::material::glass(Theme::current(cx).dark_mode, self.prefs.glass_tint);
-        let r = g.glass_rect(material.bevel);
-        let spec = BackdropSpec {
-            rect: BackdropRect {
-                x: r.x,
-                y: r.y,
-                width: r.width,
-                height: r.height,
-            },
-            radius: g.corner_radius.round() as i32,
-            material,
-        };
+        let spec = self
+            .prefs
+            .material
+            .backdrop(Theme::current(cx).dark_mode, self.prefs.glass_tint)
+            .map(|material| {
+                let r = g.glass_rect(material.bevel);
+                BackdropSpec {
+                    rect: BackdropRect {
+                        x: r.x,
+                        y: r.y,
+                        width: r.width,
+                        height: r.height,
+                    },
+                    radius: g.corner_radius.round() as i32,
+                    material,
+                }
+            });
+        // Passing None explicitly removes any previous compositor glass.
         let glass = self
             .session
             .as_ref()
-            .is_some_and(|s| s.set_backdrop(w, Some(spec)));
+            .is_some_and(|s| s.set_backdrop(w, spec));
         let mode = if glass {
             MaterialMode::NativeGlass
         } else {

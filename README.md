@@ -97,8 +97,8 @@ beyond-window layer is not the compositor-admitted Dock task surface.
 
 The Dock owns `$XDG_CONFIG_HOME/medusium/ru.medusium.lawn.Dock.toml`
 (default `~/.config/medusium/ru.medusium.lawn.Dock.toml`). It no longer reads
-`cutefish/shell.conf`. CLI and pointer pin edits update only `pinned` under one
-lock, then atomically replace the file; other keys and comments are preserved.
+`cutefish/shell.conf`. CLI and pointer edits share one lock and atomically
+replace the file, preserving unrelated keys and comments.
 On first start the former Lawn-only `lawn-dock/pins` list, including an empty
 one, takes precedence over default installed apps. An explicit empty
 `pinned = []` is never reseeded.
@@ -114,6 +114,12 @@ overview = "keep-visible"  # keep-visible, hide; independent of visibility
 icon_size = 54
 magnified_icon_size = 0
 edge_margins = 10
-glass_tint = 0.5
+material = "glass"          # glass, frosted, solid
+glass_tint = 0.5             # glass only
 minimized_area = true
 ```
+
+Right-click the Apps icon to select a material, or use
+`lawn-dock --material frosted` (the change is picked up by the running Dock).
+Solid removes the compositor backdrop; glass and frosted retain the opaque
+fallback when the compositor cannot provide it.
