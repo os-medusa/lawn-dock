@@ -1,0 +1,60 @@
+Lawn Dock: source-file license notices
+
+The following notices were formerly repeated at the beginning of the listed
+source files. They are preserved verbatim here with their original file
+association. Names and copyright statements are historical notices inherited
+from the source/provenance records; they are not claims of authorship of the
+new Rust implementation or affiliation with the Lawn project.
+
+The root LICENSE supplies the MIT text. The original BSD-3-Clause notices and
+other third-party terms remain in LICENSES/. The original licenses, grants and
+conditions are unchanged. For protocol XML, reference assets, vendored
+fixtures and patches, retain their existing notices in place.
+
+Files:
+  src/launchpad.rs
+Original notice (verbatim):
+// Copyright 2026 Reion Wong <reionwong@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
+
+Files:
+  src/material.rs
+  src/presentation.rs
+Original notice (verbatim):
+// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
+
+Files:
+  src/dock_view.rs
+Original notice (verbatim):
+// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
+// SPDX-License-Identifier: MIT AND BSD-3-Clause
+
+Files:
+  examples/visual-capture.rs
+  src/backdrop_wire.rs
+  src/catalog.rs
+  src/compositor_tasks.rs
+  src/dock_drop.rs
+  src/dock_layout.rs
+  src/dock_menu.rs
+  src/dock_preview_wire.rs
+  src/dock_tip.rs
+  src/launcher_dispatch.rs
+  src/launchpad/popup_host_tests.rs
+  src/lib.rs
+  src/main.rs
+  src/native_dock.rs
+  src/native_dock/output_owner.rs
+  src/overview_wire.rs
+  src/preferences.rs
+  src/presentation_gate.rs
+  src/preview.rs
+  src/services.rs
+  src/task_application.rs
+  src/task_wire.rs
+  src/visual_capture.rs
+  tests/cli.rs
+  tests/registry.rs
+Original notice (verbatim):
+// SPDX-License-Identifier: MIT

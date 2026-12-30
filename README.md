@@ -78,7 +78,10 @@ real Wayland session; isolated service and CLI tests do not establish them.
 CI checks the exact public dependency pins, formatting, source tests and native compilation. No credentials are stored.
 
 MIT. Shared dependencies keep their own licenses. Cutefish compositor dock
-was reviewed for behaviour only; no original source copied.
+was reviewed for behaviour only; no original source copied. Repeated source
+headers are preserved verbatim, with their file associations, in
+[SOURCE-NOTICES.txt](SOURCE-NOTICES.txt). These historical
+notices do not claim authorship of new Lawn Rust code.
 
 The narrow GPUI Fast Linux patch modifies the upstream Wayland platform/host
 extension files from the exact official 0.1.24 crate, retaining its source

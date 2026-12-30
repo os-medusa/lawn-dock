@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: MIT AND BSD-3-Clause
 // Running-dot AA strip geometry adapted from Cutefish Toolkit
 // 75e3245d src/ui/smooth_rectangle.cpp, BSD-3-Clause.
 // See LICENSES/Cutefish-BSD-3-Clause.txt.

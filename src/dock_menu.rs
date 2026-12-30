@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Same-layer Dock context menu. Source geometry and row order contract:
 //! Cutefish compositor b9331feaf41b332672d4f0d4302056552a5a8323,
 //! src/shell/dock/dock_window_interaction.cpp (Copyright 2026 Reion Wong,

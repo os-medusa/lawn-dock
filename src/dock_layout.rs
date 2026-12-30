@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Production consumer of the exact source-derived pure layout/motion.
 //! The normal Dock and opt-in visual fixture use the same frame builder.
 use crate::dock_view::{Artwork, Divider, Rect, VisualFrame, VisualItem};

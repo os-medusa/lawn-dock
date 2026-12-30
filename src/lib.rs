@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Dock model; no dependency on compositor process or state.
 use std::{
     env, fs, io,

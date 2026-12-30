@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Independent GPUI layer-shell launcher and ordinary pin-manager window.
 use crate::services::{Services, Update};
 use gpui::{

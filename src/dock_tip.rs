@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Native non-grabbing, pointer-transparent tooltip on the actual Dock layer.
 //! Edge/geometry policy follows Cutefish dock_tooltip.cpp (b9331fe),
 //! Copyright 2026 Reion Wong, BSD-3-Clause; see LICENSES/.

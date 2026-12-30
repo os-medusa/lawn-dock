@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Atomic, bounded app metadata. Row IDs are local to a single task binding
 //! and revision. The compositor validates membership independently at use.
 use std::collections::{BTreeMap, BTreeSet};

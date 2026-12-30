@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Toolkit's native loop waits on inotify, timers and completion descriptors.
 //! Its non-Send service objects stay on that thread; GPUI receives snapshots.
 use async_channel::{Receiver, Sender};

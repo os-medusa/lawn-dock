@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Task identities and state come only from the compositor's actual supervised
 //! Dock capability on GPUI's existing connection. No process-list fallback.
 use std::fmt;

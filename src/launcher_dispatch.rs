@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! One request generation across all Dock outputs. Superseding a slow Hide or
 //! revoking the owning Wayland session prevents its remaining D-Bus sends.
 use gpui::{App, Global};

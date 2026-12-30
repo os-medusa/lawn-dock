@@ -1,5 +1,3 @@
-// Copyright 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Bounded ordinary Launchpad fallback after a verified absent native service.
 //! Adapted source geometry/categories/navigation glyphs from Cutefish
 //! b9331feaf41b332672d4f0d4302056552a5a8323, shell/launchpad/{launchpad_metrics,

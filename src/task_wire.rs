@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Registry discovery, native authority epochs, atomic protocol transactions,
 //! and exact request correlation. The GPUI host owns all socket reads.
 use super::*;

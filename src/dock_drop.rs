@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Only GPUI platform offers for this actual Wayland surface are accepted.
 //! Do not turn an arbitrary dropped .desktop file into an executable.
 use super::*;

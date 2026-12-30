@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 use lawn_dock::{Catalog, Pins, launch};
 use lawn_toolkit::base::{
     application_registry::ApplicationRegistry, event_loop::EventLoop, timer::Timer,

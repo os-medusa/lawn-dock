@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Exact public Cutefish backdrop material requests on the Dock guest queue.
 //! The Toolkit's pinned XML is byte-identical to the compositor's v1 schema;
 //! GPUI alone owns the actual layer surface, role and buffer submission.

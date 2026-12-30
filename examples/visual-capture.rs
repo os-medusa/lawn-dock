@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Explicit opt-in fixture. Reuses the actual production DockLayout,
 //! StripState, artwork renderer and default material model.
 // The shared production modules also contain live-input paths that this

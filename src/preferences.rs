@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Dock-owned preferences and ordered pins. No Cutefish configuration dependency.
 use crate::material::MaterialPreset;
 use std::{fs, io, path::Path};

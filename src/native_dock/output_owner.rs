@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! One primary Dock layer, regardless of how many monitors appear or disappear.
 use super::{NativeDock, anchor, cross_for, dock_options, requested, reservation};
 use gpui::{

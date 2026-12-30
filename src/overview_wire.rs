@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Compositor-owned Overview presentation on the existing GPUI guest queue.
 use super::*;
 use crate::preferences::OverviewBehavior;

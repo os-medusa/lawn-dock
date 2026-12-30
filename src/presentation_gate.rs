@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Input and action eligibility follow the actual successfully submitted GPUI
 //! frame, not a paint attempt. No timer/read watcher or self-triggered redraw.
 

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! A snapshot of Toolkit's authoritative application registry; no desktop parser here.
 use crate::{APP_ID, absolute_env};
 use lawn_toolkit::base::{

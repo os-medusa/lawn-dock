@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 use super::*;
 use gpui::{FocusHandle, TestApp, canvas, point};
 use std::{cell::Cell, path::PathBuf};

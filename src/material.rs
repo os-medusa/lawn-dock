@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Original b9331fe DockWindow::glass default FishUI material numerical curves.
 //! Uses Toolkit's actual GlassMaterial, not a client blur/capture renderer.
 use lawn_toolkit::ui::glass_material::GlassMaterial;

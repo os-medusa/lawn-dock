@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Private, revocable minimized-slot subscriptions on GPUI's owned connection.
 use super::*;
 use std::{fs::File, os::unix::fs::FileExt, sync::Arc};

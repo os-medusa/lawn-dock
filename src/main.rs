@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 use lawn_dock::{
     APP_ID, Catalog, Pins, config_path, launch, material::MaterialPreset, preferences::DockPrefs,
 };

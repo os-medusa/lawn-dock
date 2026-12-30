@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Actual GPUI offscreen capture of the production Dock presentation and
 //! render_strip. Geometry comes from the caller's production layout builder;
 //! there is intentionally no second Dock layout in this test module.

@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Source-derived Dock metrics, presentation and motion from the exact
 //! Cutefish compositor b9331fe (dock_metrics.h, dock_presentation.{h,cpp},
 //! dock_magnification.{h,cpp}, dock_window{,_layout}.cpp, dock_icon.cpp,

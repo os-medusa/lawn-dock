@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Native layer-shell owner. Task authority and actual rendering remain in
 //! compositor/GPUI; no second task connection, fake window state or global grab.
 use crate::{
