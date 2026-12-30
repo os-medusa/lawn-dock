@@ -40,12 +40,11 @@ reference workflow compares real original C++ and Rust GPUI rendering at
 ## Build
 
 The Toolkit and Framework source repositories are public.
-`scripts/prepare-deps.sh` checks out the exact shared Toolkit popup revision
-and existing Framework version, then rewrites only the copied Framework
-workspace manifest's original Toolkit source to that sibling checkout.
-The four client checkout references use the published, reviewed combined
-Toolkit Scroller + popup revision. The disposable native integration fixture
-retains its independent compositor and Toolkit pins. The pinned official GPUI Fast 0.1.24 Linux crate is prepared from its authenticated archive and narrow native Wayland patch; dependency source is not vendored.
+`scripts/prepare-deps.sh` is the single source of the exact Dock Toolkit and
+Framework revisions for local builds and CI. It rewrites only the copied
+Framework workspace manifest's original Toolkit source to that sibling checkout.
+The disposable native integration fixture retains its independent compositor
+and Toolkit pins. The pinned official GPUI Fast 0.1.24 Linux crate is prepared from its authenticated archive and narrow native Wayland patch; dependency source is not vendored.
 Use Rust 1.101.0, native GPUI/Wayland, ICU and GIO dependencies.
 
 ```sh

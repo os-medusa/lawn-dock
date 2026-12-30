@@ -2,7 +2,7 @@ name: Original and native Dock visual comparison
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, develop]
     paths:
       - '.github/workflows/reference-render.yml'
       - 'ci/reference-render/**'
@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   reference:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     steps:
@@ -95,18 +95,6 @@ jobs:
               cp -a /opt/reference/fixture-fonts/usr/share/fonts/. /assets/usr/share/fonts/
               (cd /assets && find usr/share -type f -print0 | sort -z | xargs -0 sha256sum)
             ' > reference-evidence/native-fixture-assets.sha256
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: os-medusa/lawn-toolkit
-          ref: 2fb00135b617438773b1311426ea1bd83b1b1967
-          path: deps/lawn-toolkit
-          persist-credentials: false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: os-medusa/lawn-framework
-          ref: 65c0f0d0b60c8a990d07ce1803e318060ead1ae1
-          path: deps/lawn-framework
-          persist-credentials: false
       - name: Prepare native fixture build environment
         run: |
           bash scripts/prepare-deps.sh

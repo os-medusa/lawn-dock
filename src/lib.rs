@@ -354,6 +354,63 @@ pub fn dock_entries(pins: &Pins, tasks: &Tasks) -> Vec<DockEntry> {
 mod seed_tests {
     use super::*;
     #[test]
+    fn seed_imports_legacy_pins_without_replacing_preferences() {
+        let dir = std::env::temp_dir().join(format!("lawn-dock-import-{}", std::process::id()));
+        let path = dir.join("medusium/ru.medusium.lawn.Dock.toml");
+        let legacy = dir.join("lawn-dock/pins");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        let settings = "# keep this comment\n[dock]\ndirection = \"left\"\noverview = \"hide\"\n";
+        fs::write(&path, settings).unwrap();
+        fs::write(&legacy, "b.desktop\na.desktop\nb.desktop\n").unwrap();
+        let pins = Pins::seed_if_absent(&path, ["default.desktop".into()]).unwrap();
+        assert_eq!(pins.ids(), &["b.desktop", "a.desktop"]);
+        let prefs = preferences::DockPrefs::load(&path).unwrap();
+        assert_eq!(prefs.direction, preferences::Direction::Left);
+        assert_eq!(prefs.overview, preferences::OverviewBehavior::Hide);
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("# keep this comment")
+        );
+        Pins::edit(&path, |pins| {
+            pins.unpin("b.desktop");
+            pins.unpin("a.desktop");
+        })
+        .unwrap();
+        assert!(
+            Pins::seed_if_absent(&path, ["default.desktop".into()])
+                .unwrap()
+                .ids()
+                .is_empty()
+        );
+        assert_eq!(preferences::DockPrefs::load(&path).unwrap(), prefs);
+        assert_eq!(
+            fs::read_to_string(&legacy).unwrap(),
+            "b.desktop\na.desktop\nb.desktop\n"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn empty_legacy_pins_are_authoritative() {
+        let dir =
+            std::env::temp_dir().join(format!("lawn-dock-empty-import-{}", std::process::id()));
+        let path = dir.join("medusium/ru.medusium.lawn.Dock.toml");
+        let legacy = dir.join("lawn-dock/pins");
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, "").unwrap();
+        assert!(
+            Pins::seed_if_absent(&path, ["default.desktop".into()])
+                .unwrap()
+                .ids()
+                .is_empty()
+        );
+        assert!(preferences::document(&path).unwrap().contains_key("pinned"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn seed_preserves_empty_and_existing() {
         let dir = std::env::temp_dir().join(format!("lawn-dock-seed-{}", std::process::id()));
         let p = dir.join("pins");

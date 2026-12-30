@@ -2,11 +2,12 @@ name: Native Dock integration
 on:
   workflow_dispatch:
   push:
-    branches: [main, popup/gpui-base, components/gpui-base]
+    branches: [main, develop, popup/gpui-base, components/gpui-base]
     paths:
       - '.github/workflows/native-e2e.yml'
       - 'ci/native-e2e/**'
       - 'src/**'
+      - 'protocols/**'
       - 'assets/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -20,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   dock-wayland:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/popup/gpui-base' || github.ref == 'refs/heads/components/gpui-base'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/popup/gpui-base' || github.ref == 'refs/heads/components/gpui-base'
     runs-on: ubuntu-latest
     container: debian:trixie-slim
     timeout-minutes: 50
@@ -50,20 +51,6 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: dock
-          persist-credentials: false
-      - name: Checkout exact Dock Toolkit
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: os-medusa/lawn-toolkit
-          ref: 2fb00135b617438773b1311426ea1bd83b1b1967
-          path: dock/deps/lawn-toolkit
-          persist-credentials: false
-      - name: Checkout exact Dock Framework
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: os-medusa/lawn-framework
-          ref: 65c0f0d0b60c8a990d07ce1803e318060ead1ae1
-          path: dock/deps/lawn-framework
           persist-credentials: false
       - name: Checkout pinned compositor
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

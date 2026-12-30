@@ -7,11 +7,7 @@ use gpui::{
     layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions},
     px,
 };
-use lawn_dock::{
-    APP_ID, Pins,
-    preferences::DockPrefs,
-    presentation::DockMetrics,
-};
+use lawn_dock::{APP_ID, Pins, preferences::DockPrefs, presentation::DockMetrics};
 use lawn_toolkit::{
     base::dbus::{Bus, Connection},
     ui::appearance::AppearanceWatcher,
