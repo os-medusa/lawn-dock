@@ -1780,6 +1780,32 @@ mod tests {
             Some(spec)
         ));
         f.no_requests();
+        // Resizing the lens during magnification must not resend material,
+        // lighting, tint, rim, saturation or enable state.
+        let mut resized = spec;
+        resized.rect.width += 10;
+        assert!(f.wire.set_backdrop(
+            &surface,
+            (1000, 100),
+            true,
+            BackdropEdge::Bottom,
+            Some(resized)
+        ));
+        let r = f.req(f.blur, 1);
+        assert_eq!(r.arg(3), 510);
+        f.no_requests();
+        // A tint-only edit is just its own protocol request.
+        let mut tinted = resized;
+        tinted.material.tint_alpha = 0.75;
+        assert!(f.wire.set_backdrop(
+            &surface,
+            (1000, 100),
+            true,
+            BackdropEdge::Bottom,
+            Some(tinted)
+        ));
+        assert_eq!(f.req(f.blur, 7).arg(4), 192);
+        f.no_requests();
         let mut invalid = spec;
         invalid.rect.width = i32::MAX;
         assert!(!f.wire.set_backdrop(
@@ -1848,12 +1874,22 @@ mod tests {
                 BackdropEdge::Bottom,
                 spec(preset)
             ));
-            f.req(f.blur, 1);
+            if preset == MaterialPreset::Glass {
+                f.req(f.blur, 1);
+            }
             let material = f.req(f.blur, 5);
             assert_eq!((material.arg(1), material.arg(6)), (blur, displacement));
-            for opcode in [6, 7, 10, 11, 3] {
+            let opcodes: &[u16] = if preset == MaterialPreset::Glass {
+                &[6, 7, 10, 11, 3]
+            } else {
+                // The preset changes tint and saturation, but not the
+                // geometry, lighting, rim, or enabled state.
+                &[7, 10]
+            };
+            for &opcode in opcodes {
                 f.req(f.blur, opcode);
             }
+            f.no_requests();
         }
         assert!(!f.wire.set_backdrop(
             &surface,
@@ -1923,9 +1959,9 @@ mod tests {
             f.wire
                 .set_backdrop(&surface, (100, 100), true, BackdropEdge::Bottom, Some(spec))
         );
-        for opcode in [1, 5, 6, 7, 10, 11, 3] {
-            f.req(f.blur, opcode);
-        }
+        let r = f.req(f.blur, 1);
+        assert_eq!((r.arg(3), r.arg(4), r.arg(5)), (30, 128, 12));
+        f.no_requests();
         assert!(
             !f.wire
                 .set_backdrop(&surface, (100, 100), true, BackdropEdge::Right, Some(spec))

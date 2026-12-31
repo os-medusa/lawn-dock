@@ -733,6 +733,7 @@ impl DockMagnifier {
         {
             return false;
         }
+        let was_moving = self.is_moving();
         if !self.tracking {
             self.offset = if self.amount() > 0. {
                 self.focus() - along
@@ -744,24 +745,29 @@ impl DockMagnifier {
         }
         self.pointer = along;
         self.update_target();
+        self.rebase_clock_at_rest_boundary(was_moving);
         true
     }
     pub fn leave(&mut self) -> bool {
         if !self.tracking || self.held || self.suppressed {
             return false;
         }
+        let was_moving = self.is_moving();
         self.tracking = false;
         self.freeze_focus();
         self.update_target();
+        self.rebase_clock_at_rest_boundary(was_moving);
         true
     }
     pub fn set_held(&mut self, held: bool) -> bool {
         if held == self.held || !self.enabled {
             return false;
         }
+        let was_moving = self.is_moving();
         if held {
             self.held_focus = self.focus();
             self.held = true;
+            self.rebase_clock_at_rest_boundary(was_moving);
             return true;
         }
         self.held = false;
@@ -770,19 +776,31 @@ impl DockMagnifier {
         self.offset = 0.;
         self.velocity = 0.;
         self.update_target();
+        self.rebase_clock_at_rest_boundary(was_moving);
         true
     }
     pub fn set_suppressed(&mut self, suppressed: bool) -> bool {
         if suppressed == self.suppressed || !self.enabled {
             return false;
         }
+        let was_moving = self.is_moving();
         self.suppressed = suppressed;
         if suppressed {
             self.tracking = false;
             self.freeze_focus()
         }
         self.update_target();
+        self.rebase_clock_at_rest_boundary(was_moving);
         true
+    }
+    fn rebase_clock_at_rest_boundary(&mut self, was_moving: bool) {
+        // A held or suppressed transition can park the frame source before
+        // advance() gets a chance to reset the clock. Never charge that idle
+        // wall time to the next motion; a continuously moving spring keeps
+        // its real elapsed time.
+        if !was_moving || !self.is_moving() {
+            self.stop();
+        }
     }
     fn freeze_focus(&mut self) {
         self.pointer = self.focus();
@@ -801,16 +819,24 @@ impl DockMagnifier {
         self.last_ms = None;
     }
     pub fn advance(&mut self, now_ms: f64) -> FrameDelta {
-        if !now_ms.is_finite() || !self.is_moving() {
+        if !now_ms.is_finite() {
             return FrameDelta {
                 changed: false,
                 running: self.is_moving(),
             };
         }
+        if !self.is_moving() {
+            self.stop();
+            return FrameDelta::default();
+        }
+        let now_ms = self.last_ms.map_or(now_ms, |last| last.max(now_ms));
         let old = (self.progress, self.focus());
+        // The progress ramp and critically damped spring are evaluated in
+        // real time. Clamping elapsed to a 60-Hz frame stretches the motion
+        // on slower displays and whenever the compositor misses a callback.
         let elapsed = self
             .last_ms
-            .map_or(FRAME_MS, |last| (now_ms - last).clamp(0., FRAME_MS));
+            .map_or(FRAME_MS, |last| (now_ms - last).max(0.));
         self.last_ms = Some(now_ms);
         let step = elapsed / 140.;
         self.progress = if self.target > self.progress {
@@ -2066,6 +2092,78 @@ mod tests {
         }
         assert_eq!(m.amount(), 0.);
         assert_eq!(m.advance(60_000.), FrameDelta::default());
+    }
+    #[test]
+    fn magnifier_uses_monotonic_elapsed_time_at_any_frame_rate() {
+        // Vary callback cadence, including a missed frame; the nominal
+        // opening/closing progress is a wall-clock duration, not a frame count.
+        for cadence in [1000. / 30., 1000. / 60., 1000. / 120., 100.0] {
+            let mut m = DockMagnifier::default();
+            m.set_enabled(true);
+            m.track(100.);
+            m.advance(0.);
+            let mut now = cadence;
+            while now < 140. {
+                m.advance(now);
+                now += cadence;
+            }
+            m.advance(140.);
+            assert_eq!(m.amount(), 1., "open at {cadence}ms cadence");
+            assert!(!m.is_moving());
+            assert_eq!(m.advance(500.), FrameDelta::default());
+            m.leave();
+            m.advance(600.);
+            let mut now = 600. + cadence;
+            while now < 740. {
+                m.advance(now);
+                now += cadence;
+            }
+            m.advance(740.);
+            assert_eq!(m.amount(), 0., "close at {cadence}ms cadence");
+            assert!(!m.is_moving());
+            assert_eq!(m.advance(60_000.), FrameDelta::default());
+        }
+    }
+    #[test]
+    fn magnifier_reenter_spring_catches_up_after_missed_frames() {
+        let mut m = DockMagnifier::default();
+        m.set_enabled(true);
+        m.track(100.);
+        m.advance(0.);
+        m.advance(140.);
+        m.leave();
+        m.advance(150.);
+        m.track(180.);
+        // The offset spring is integrated analytically, so a long delayed
+        // callback should settle the spring without a fake sequence of frames.
+        m.advance(700.);
+        assert_eq!(m.focus(), 180.);
+        assert!(!m.is_moving());
+    }
+    #[test]
+    fn magnifier_hold_does_not_charge_idle_time_to_release_animation() {
+        let mut m = DockMagnifier::default();
+        m.set_enabled(true);
+        m.track(100.);
+        m.advance(0.);
+        m.advance(140.);
+        m.leave();
+        m.advance(150.);
+        m.track(180.);
+        // Restore progress to 1 while focus is still damping.
+        m.advance(170.);
+        assert_eq!(m.amount(), 1.);
+        assert!(m.is_moving());
+        assert!(m.set_held(true));
+        assert!(!m.is_moving());
+        // No render is requested during the long held idle interval.
+        assert!(m.set_held(false));
+        m.advance(2_000.);
+        assert!(m.amount() > 0. && m.amount() < 1.);
+        assert!(m.is_moving());
+        m.advance(2_140.);
+        assert_eq!(m.amount(), 0.);
+        assert!(!m.is_moving());
     }
     #[test]
     fn bounce_finishes_at_rest_without_repeat() {

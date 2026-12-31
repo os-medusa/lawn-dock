@@ -172,55 +172,111 @@ impl GlassEffects {
         let Some((_, blur)) = &self.binding else {
             return false;
         };
-        if self
+        let previous = self
             .applied
             .iter()
-            .any(|(old, value)| old == surface && *value == spec)
-        {
+            .find(|(old, _)| old == surface)
+            .map(|(_, value)| *value);
+        if previous == Some(spec) {
             return true;
         }
         let r = spec.rect;
+        let radius = spec.radius.min(r.width.min(r.height) / 2);
         let m = spec.material;
-        // The validation above makes all encodings representable. Leave the
-        // default source material as data; don't synthesize glass pixels.
+        let old = previous.map(|s| s.material);
+        // Geometry and each material group are independent pending surface
+        // state in surface_blur_v1. Resizing never resets enabled glass or
+        // its material; only a new binding/surface needs the full setup.
         let f = |value| fixed(value).expect("validated wl_fixed material");
-        blur.set(
-            surface,
-            r.x,
-            r.y,
-            r.width,
-            r.height,
-            spec.radius.min(r.width.min(r.height) / 2),
-        );
-        blur.set_glass_material(
-            surface,
-            f(m.blur_sigma),
-            f(m.bevel),
-            f(m.depth),
-            f(m.ior),
-            f(m.profile),
-            f(m.displacement),
-            f(m.chroma),
-        );
-        blur.set_glass_lighting(
-            surface,
-            f(m.light_angle),
-            f(m.specular_intensity),
-            f(m.shininess),
-            f(m.sheen),
-            f(m.ambient_occlusion),
-            f(m.ambient_occlusion_radius),
-        );
-        blur.set_glass_tint(
-            surface,
-            f(m.tint_red),
-            f(m.tint_green),
-            f(m.tint_blue),
-            f(m.tint_alpha),
-        );
-        blur.set_glass_saturation(surface, f(m.saturation));
-        blur.set_glass_rim(surface, f(m.rim));
-        blur.set_glass(surface);
+        if previous.is_none_or(|p| {
+            p.rect != r || p.radius.min(p.rect.width.min(p.rect.height) / 2) != radius
+        }) {
+            blur.set(surface, r.x, r.y, r.width, r.height, radius);
+        }
+        if old.is_none_or(|p| {
+            [
+                p.blur_sigma,
+                p.bevel,
+                p.depth,
+                p.ior,
+                p.profile,
+                p.displacement,
+                p.chroma,
+            ]
+            .map(f)
+                != [
+                    m.blur_sigma,
+                    m.bevel,
+                    m.depth,
+                    m.ior,
+                    m.profile,
+                    m.displacement,
+                    m.chroma,
+                ]
+                .map(f)
+        }) {
+            blur.set_glass_material(
+                surface,
+                f(m.blur_sigma),
+                f(m.bevel),
+                f(m.depth),
+                f(m.ior),
+                f(m.profile),
+                f(m.displacement),
+                f(m.chroma),
+            );
+        }
+        if old.is_none_or(|p| {
+            [
+                p.light_angle,
+                p.specular_intensity,
+                p.shininess,
+                p.sheen,
+                p.ambient_occlusion,
+                p.ambient_occlusion_radius,
+            ]
+            .map(f)
+                != [
+                    m.light_angle,
+                    m.specular_intensity,
+                    m.shininess,
+                    m.sheen,
+                    m.ambient_occlusion,
+                    m.ambient_occlusion_radius,
+                ]
+                .map(f)
+        }) {
+            blur.set_glass_lighting(
+                surface,
+                f(m.light_angle),
+                f(m.specular_intensity),
+                f(m.shininess),
+                f(m.sheen),
+                f(m.ambient_occlusion),
+                f(m.ambient_occlusion_radius),
+            );
+        }
+        if old.is_none_or(|p| {
+            [p.tint_red, p.tint_green, p.tint_blue, p.tint_alpha].map(f)
+                != [m.tint_red, m.tint_green, m.tint_blue, m.tint_alpha].map(f)
+        }) {
+            blur.set_glass_tint(
+                surface,
+                f(m.tint_red),
+                f(m.tint_green),
+                f(m.tint_blue),
+                f(m.tint_alpha),
+            );
+        }
+        if old.is_none_or(|p| f(p.saturation) != f(m.saturation)) {
+            blur.set_glass_saturation(surface, f(m.saturation));
+        }
+        if old.is_none_or(|p| f(p.rim) != f(m.rim)) {
+            blur.set_glass_rim(surface, f(m.rim));
+        }
+        if previous.is_none() {
+            blur.set_glass(surface);
+        }
         if let Some((_, old)) = self.applied.iter_mut().find(|(old, _)| old == surface) {
             *old = spec;
         } else {

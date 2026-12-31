@@ -154,6 +154,11 @@ fn artwork_paint_rect(item: &VisualItem, scale: f64) -> Rect {
 // (notably one extra antialias pixel around a 4px disc). Raster only this
 // tiny, immutable alpha mask through the existing Toolkit ImageView path.
 // Cache by geometry/color/physical subpixel phase, never task identity.
+// Quantize moving positions to 1/16 of a physical pixel (at most 1/32
+// pixel error) so continuous pointer motion reuses masks. Integer/quarter
+// pixel positions are exact and the source strip rasterizer is unchanged.
+const DOT_PHASE_STEPS: f64 = 16.;
+const DOT_CACHE_CAPACITY: usize = 64;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct DotKey {
     scale: u64,
@@ -176,8 +181,11 @@ fn dot_placement(dot: Rect, scale: f64, color: Color) -> Option<DotPlacement> {
     if !dot.valid() || !scale.is_finite() || !(0.25..=8.).contains(&scale) {
         return None;
     }
-    let x = f64::from(dot.x) * scale;
-    let y = f64::from(dot.y) * scale;
+    let phase_locked = |coordinate: f32| {
+        (f64::from(coordinate) * scale * DOT_PHASE_STEPS).round() / DOT_PHASE_STEPS
+    };
+    let x = phase_locked(dot.x);
+    let y = phase_locked(dot.y);
     let w = f64::from(dot.w) * scale;
     let h = f64::from(dot.h) * scale;
     // The source shader moves vertices by at most one physical pixel.
@@ -330,6 +338,11 @@ fn source_dot_mask(dot: Rect, scale: f64, color: Color, placement: DotPlacement)
     }
     image
 }
+struct CachedDot {
+    view: ImageView,
+    last_used: u64,
+}
+
 #[derive(Default)]
 pub struct ArtworkCache {
     #[cfg(feature = "native-tasks")]
@@ -341,7 +354,8 @@ pub struct ArtworkCache {
         ),
     >,
     embedded: BTreeMap<(u8, u32, bool), ImageView>,
-    running_dots: BTreeMap<DotKey, ImageView>,
+    running_dots: BTreeMap<DotKey, CachedDot>,
+    dot_cache_clock: u64,
 }
 impl ArtworkCache {
     #[cfg(feature = "native-tasks")]
@@ -402,18 +416,33 @@ impl ArtworkCache {
     }
     fn dot(&mut self, dot: Rect, color: Color, scale: f64) -> Option<(Rect, ImageView)> {
         let p = dot_placement(dot, scale, color)?;
-        if let Some(view) = self.running_dots.get(&p.key) {
-            return Some((p.rect, view.clone()));
+        self.dot_cache_clock = self.dot_cache_clock.saturating_add(1);
+        if let Some(cached) = self.running_dots.get_mut(&p.key) {
+            cached.last_used = self.dot_cache_clock;
+            return Some((p.rect, cached.view.clone()));
         }
         let image = source_dot_mask(dot, scale, color, p);
         let view = ImageView::new("");
         view.set_image(&image, scale);
-        // Hard finite bound even when the pointer traverses many phases.
-        // A stationary icon shares its cache entry across redraws.
-        if self.running_dots.len() >= 64 {
-            self.running_dots.clear();
+        // Keep the hard memory bound but discard just the least recently
+        // used phase rather than invalidating every still-hot texture.
+        if self.running_dots.len() >= DOT_CACHE_CAPACITY {
+            let oldest = self
+                .running_dots
+                .iter()
+                .min_by_key(|(_, cached)| cached.last_used)
+                .map(|(key, _)| *key);
+            if let Some(key) = oldest {
+                self.running_dots.remove(&key);
+            }
         }
-        self.running_dots.insert(p.key, view.clone());
+        self.running_dots.insert(
+            p.key,
+            CachedDot {
+                view: view.clone(),
+                last_used: self.dot_cache_clock,
+            },
+        );
         Some((p.rect, view))
     }
     fn embedded(&mut self, kind: u8, logical: i32, scale: f64, dimmed: bool) -> Option<ImageView> {
@@ -607,6 +636,95 @@ pub fn render_strip(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn running_dot_subpixel_phase_has_a_bounded_moving_cache() {
+        let scale = 1.5;
+        let color = Color::rgb(0x323238);
+        let mut keys = std::collections::BTreeSet::new();
+        for i in 0..1024 {
+            let x = 100. + i as f32 / 137.;
+            let p = dot_placement(Rect::new(x, 81., 4., 4.), scale, color).unwrap();
+            keys.insert(p.key);
+            let original_x = f64::from(x) * scale;
+            let raster_x = f64::from(p.rect.x) * scale + p.phase_x;
+            assert!((raster_x - original_x).abs() <= 1. / 32. + 1e-4);
+        }
+        // A moving horizontal strip must not rasterize a new texture for
+        // every floating point pointer coordinate.
+        assert!(keys.len() <= 16, "{} phases", keys.len());
+    }
+    #[test]
+    fn moving_dock_reuses_running_dot_masks() {
+        use lawn_dock::presentation::*;
+        let options = DockOptions {
+            magnified_icon_size: 96,
+            ..Default::default()
+        };
+        let mut apps = DockPresentation::default();
+        let mut minimized = DockPresentation::default();
+        let mut layout = DockLayout::new(DockMetrics::for_icon_size(options.icon_size));
+        let keys = (0..12).map(|i| format!("app-{i}")).collect::<Vec<_>>();
+        apps.set_keys(&keys);
+        layout.update_metrics(
+            options,
+            Some(1920),
+            keys.len(),
+            false,
+            &mut apps,
+            &mut minimized,
+            false,
+        );
+        let scale = 1.5;
+        let window = RectI::new(
+            0,
+            0,
+            1920,
+            layout.window_across(options, scale, layout.window_thickness(options)),
+        );
+        let mut magnifier = DockMagnifier::default();
+        magnifier.set_enabled(true);
+        let mut cache = ArtworkCache::default();
+        let color = Color::rgb(0x323238);
+        let mut misses = 0;
+        for frame in 0..90 {
+            if frame < 67 {
+                magnifier.track(560. + 800. * f64::from(frame) / 67.);
+            } else if frame == 67 {
+                magnifier.leave();
+            }
+            magnifier.advance(f64::from(frame) * 1000. / 60.);
+            let g = layout
+                .geometry(options, window, scale, &apps, &minimized, &magnifier)
+                .unwrap();
+            for entry in apps.entries() {
+                let d = g.application_slot(&apps, entry).unwrap().dot;
+                let dot = Rect::new(d.x as f32, d.y as f32, d.width as f32, d.height as f32);
+                let key = dot_placement(dot, scale, color).unwrap().key;
+                misses += usize::from(!cache.running_dots.contains_key(&key));
+                assert!(cache.dot(dot, color, scale).is_some());
+            }
+        }
+        assert_eq!(misses, 16);
+        assert_eq!(cache.running_dots.len(), 16);
+        assert!(!magnifier.is_moving());
+    }
+    #[test]
+    fn running_dot_cache_retains_hot_entries_at_capacity() {
+        let mut cache = ArtworkCache::default();
+        let dot = Rect::new(100., 81., 4., 4.);
+        let hot = Color::rgb(0x000000);
+        let hot_key = dot_placement(dot, 1., hot).unwrap().key;
+        for i in 0..DOT_CACHE_CAPACITY {
+            assert!(cache.dot(dot, Color::rgb(i as u32), 1.).is_some());
+        }
+        assert_eq!(cache.running_dots.len(), DOT_CACHE_CAPACITY);
+        assert!(cache.dot(dot, hot, 1.).is_some());
+        let cold_key = dot_placement(dot, 1., Color::rgb(1)).unwrap().key;
+        assert!(cache.dot(dot, Color::rgb(0xffffff), 1.).is_some());
+        assert_eq!(cache.running_dots.len(), DOT_CACHE_CAPACITY);
+        assert!(cache.running_dots.contains_key(&hot_key));
+        assert!(!cache.running_dots.contains_key(&cold_key));
+    }
     #[test]
     fn source_divider_and_icon_device_snapping() {
         let r = snapped_rect(Rect::new(784.5, 22., 1., 48.), 1.);

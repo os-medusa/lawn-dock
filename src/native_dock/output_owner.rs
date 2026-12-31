@@ -66,6 +66,65 @@ pub(super) fn run(pins: Pins, path: PathBuf) {
         });
 }
 
+fn window_options(
+    options: lawn_dock::presentation::DockOptions,
+    cross: i32,
+    zone: i32,
+) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: Default::default(), // ignored by layer-shell; anchors own placement
+            size: requested(options, cross),
+        })),
+        kind: WindowKind::LayerShell(LayerShellOptions {
+            namespace: APP_ID.into(),
+            layer: Layer::Top,
+            anchor: anchor(options.direction),
+            exclusive_zone: Some(px(zone as f32)),
+            keyboard_interactivity: KeyboardInteractivity::None,
+            ..Default::default()
+        }),
+        titlebar: None,
+        display_id: None,
+        window_background: WindowBackgroundAppearance::Transparent,
+        focus: false,
+        // A non-keyboard-interactive layer is always inactive from
+        // GPUI's point of view. Its pointer-driven animations still need
+        // the compositor's native refresh cadence, not the default
+        // 30-fps inactive-window cap. Idle frame demand remains parked;
+        // keep GPUI's independent low-power and thermal policies.
+        inactive_frame_interval: None,
+        is_resizable: false,
+        is_minimizable: false,
+        app_id: Some(APP_ID.into()),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_focusable_dock_tracks_display_refresh_without_disabling_power_policy() {
+        let opts = window_options(Default::default(), 168, 92);
+        assert!(!opts.focus);
+        assert_eq!(opts.inactive_frame_interval, None);
+        let WindowKind::LayerShell(layer) = opts.kind else {
+            panic!("Dock is not a layer")
+        };
+        assert_eq!(layer.keyboard_interactivity, KeyboardInteractivity::None);
+        assert_eq!(
+            opts.low_power_frame_interval,
+            WindowOptions::default().low_power_frame_interval
+        );
+        assert_eq!(
+            opts.thermal_frame_interval,
+            WindowOptions::default().thermal_frame_interval
+        );
+    }
+}
+
 pub(super) struct DockOutputOwner {
     pins: Pins,
     path: PathBuf,
@@ -122,28 +181,7 @@ impl DockOutputOwner {
         // A null wl_output lets the compositor select its configured primary.
         // Do not pick the first element of GPUI's unordered display list.
 
-        let opts = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds {
-                origin: Default::default(), // ignored by layer-shell; anchors own placement
-                size: requested(options, cross),
-            })),
-            kind: WindowKind::LayerShell(LayerShellOptions {
-                namespace: APP_ID.into(),
-                layer: Layer::Top,
-                anchor: anchor(options.direction),
-                exclusive_zone: Some(px(zone as f32)),
-                keyboard_interactivity: KeyboardInteractivity::None,
-                ..Default::default()
-            }),
-            titlebar: None,
-            display_id: None,
-            window_background: WindowBackgroundAppearance::Transparent,
-            focus: false,
-            is_resizable: false,
-            is_minimizable: false,
-            app_id: Some(APP_ID.into()),
-            ..Default::default()
-        };
+        let opts = window_options(options, cross, zone);
         let view_owner = self.clone();
         let task = cx.open_window(opts, move |window, cx| {
             view_owner
