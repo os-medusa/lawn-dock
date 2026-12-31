@@ -40,9 +40,11 @@ reference workflow compares real original C++ and Rust GPUI rendering at
 ## Build
 
 The Toolkit and Framework source repositories are public.
-`scripts/prepare-deps.sh` is the single source of the exact Dock Toolkit and
-Framework revisions for local builds and CI. It rewrites only the copied
-Framework workspace manifest's original Toolkit source to that sibling checkout.
+`scripts/prepare-deps.sh` resolves Toolkit's public `main` branch once and
+checks out that exact commit for local builds and CI. Set
+`LAWN_DOCK_TOOLKIT_REV=<full commit SHA>` to reproduce a previously selected
+Toolkit snapshot. Framework remains pinned; only its copied workspace
+manifest's original Toolkit source is rewritten to the sibling checkout.
 The disposable native integration fixture retains its independent compositor
 and Toolkit pins. The pinned official GPUI Fast 0.1.24 Linux crate is prepared from its authenticated archive and narrow native Wayland patch; dependency source is not vendored.
 Use Rust 1.101.0, native GPUI/Wayland, ICU and GIO dependencies.
@@ -75,7 +77,7 @@ compositor without layer shell. Lawn's native session must implement the
 actual physical monitor/seat behaviour and live desktop services require a
 real Wayland session; isolated service and CLI tests do not establish them.
 
-CI checks the exact public dependency pins, formatting, source tests and native compilation. No credentials are stored.
+CI checks the resolved public dependency revisions, formatting, source tests and native compilation. No credentials are stored.
 
 MIT. Shared dependencies keep their own licenses. Cutefish compositor dock
 was reviewed for behaviour only; no original source copied. Repeated source
