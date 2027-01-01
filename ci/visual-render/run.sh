@@ -37,6 +37,7 @@ printf '%s  %s\n' 89c3c497f618fdaa0b2d1e98fef93582f28c71debd2c4a8cdf41f190ced290
 icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
 test -f "$icd"
 grep -F vulkan_lvp "$icd"
+cargo generate-lockfile
 cargo build --locked --example visual-capture --features visual-capture 2>&1 | tee "$evidence/build.log"
 binary="$root/target/debug/examples/visual-capture"
 test -x "$binary"

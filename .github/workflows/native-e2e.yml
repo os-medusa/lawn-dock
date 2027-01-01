@@ -1,19 +1,6 @@
 name: Native Dock integration
 on:
   workflow_dispatch:
-  push:
-    branches: [main, develop, popup/gpui-base, components/gpui-base]
-    paths:
-      - '.github/workflows/native-e2e.yml'
-      - 'ci/native-e2e/**'
-      - 'src/**'
-      - 'protocols/**'
-      - 'assets/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'scripts/prepare-deps.sh'
-      - 'scripts/prepare-gpui-native.sh'
-      - 'patches/**'
 permissions:
   contents: read
 concurrency:

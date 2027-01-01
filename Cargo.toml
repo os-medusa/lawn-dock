@@ -17,7 +17,7 @@ visual-capture = ["gui", "gpui/test-support", "gpui_platform/headless-renderer",
 
 [dependencies]
 toml_edit = "=0.25.22"
-lawn-launcher-selection = { git = "https://github.com/os-medusa/lawn-launcher", rev = "f995796cc854313271f74624aa1cb93cc513f188", features = ["bus"], optional = true }
+lawn-launcher-selection = { git = "https://github.com/os-medusa/lawn-launcher", branch = "main", features = ["bus"], optional = true }
 rustix = { version = "=1.1.7", features = ["fs"], optional = true }
 gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false, optional = true }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.24", default-features = false, features = ["wayland"], optional = true }

@@ -43,14 +43,15 @@ The Toolkit and Framework source repositories are public.
 `scripts/prepare-deps.sh` resolves Toolkit's public `main` branch once and
 checks out that exact commit for local builds and CI. Set
 `LAWN_DOCK_TOOLKIT_REV=<full commit SHA>` to reproduce a previously selected
-Toolkit snapshot. Framework remains pinned; only its copied workspace
+Toolkit snapshot. Framework follows main as well; only its copied workspace
 manifest's original Toolkit source is rewritten to the sibling checkout.
 The disposable native integration fixture retains its independent compositor
 and Toolkit pins. The pinned official GPUI Fast 0.1.24 Linux crate is prepared from its authenticated archive and narrow native Wayland patch; dependency source is not vendored.
-Use Rust 1.101.0, native GPUI/Wayland, ICU and GIO dependencies.
+Use Rust 1.101.0, native GPUI/Wayland, ICU and GIO dependencies. Toolkit and Framework default to main; package builds replay exact `LAWN_DOCK_TOOLKIT_REV` and `LAWN_DOCK_FRAMEWORK_REV` snapshots and preserve the generated lock.
 
 ```sh
 bash scripts/prepare-deps.sh
+cargo generate-lockfile
 cargo build --locked
 cargo run -- --preview
 cargo run -- --list

@@ -1,5 +1,9 @@
 name: Check dock
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches-ignore: [validation/generated-cargo-lock]
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -28,6 +32,11 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config clang libicu-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig1-dev libfreetype-dev libegl-dev libgl-dev libvulkan-dev libudev-dev libasound2-dev libssl-dev mesa-vulkan-drivers libglib2.0-bin dbus-daemon
+      - name: Generate dependency lock
+        run: |
+          cargo generate-lockfile
+          sha256sum Cargo.lock > "$RUNNER_TEMP/lock.sha256"
+          printf 'Toolkit\t%s\nFramework\t%s\n' "$(git -C deps/lawn-toolkit rev-parse HEAD)" "$(git -C deps/lawn-framework rev-parse HEAD)" > "$RUNNER_TEMP/dependency-revisions.tsv"
       - run: cargo fmt --check
       - run: cargo test --locked --no-default-features
       - run: cargo test --locked --no-default-features --features files
@@ -38,3 +47,15 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo run --locked --no-default-features -- --version
       - run: cargo run --locked --no-default-features -- --list
+      - name: Verify resolved lock unchanged
+        if: ${{ !cancelled() }}
+        run: sha256sum -c "$RUNNER_TEMP/lock.sha256"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lawn-dock-resolved-dependencies
+          path: |
+            Cargo.lock
+            ${{ runner.temp }}/lock.sha256
+            ${{ runner.temp }}/dependency-revisions.tsv
+          if-no-files-found: ignore

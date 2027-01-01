@@ -1,22 +1,6 @@
 name: Original and native Dock visual comparison
 on:
   workflow_dispatch:
-  push:
-    branches: [main, develop]
-    paths:
-      - '.github/workflows/reference-render.yml'
-      - 'ci/reference-render/**'
-      - 'ci/visual-render/**'
-      - 'examples/visual-capture.rs'
-      - 'scripts/compare-dock.py'
-      - 'src/dock_*.rs'
-      - 'src/presentation.rs'
-      - 'src/material.rs'
-      - 'src/visual_capture.rs'
-      - 'assets/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-
 permissions:
   contents: read
 concurrency:

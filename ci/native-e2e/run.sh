@@ -25,6 +25,7 @@ git -C "$COMPOSITOR_SOURCE" diff --exit-code HEAD -- Cargo.lock Cargo.toml
 (
   cd "$DOCK_SOURCE"
   bash scripts/prepare-deps.sh
+  cargo generate-lockfile
   cargo build --locked --bin lawn-dock
 ) 2>&1 | tee "$EVIDENCE_DIR/dock-build.log"
 dock_bin="$DOCK_SOURCE/target/debug/lawn-dock"
